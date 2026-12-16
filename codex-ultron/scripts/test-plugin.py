@@ -14,7 +14,7 @@ source_package = Path(__file__).resolve().parents[1]
 codex = shutil.which("codex")
 assert codex, "Codex CLI is required"
 roles = ("ultron", "jarvis", "edith")
-plugin_version = "1.4.0"
+plugin_version = "1.4.1"
 display_names = {role: role.title() for role in roles}
 
 # On Windows the stopped app server can hold CODEX_HOME for a moment after exit.

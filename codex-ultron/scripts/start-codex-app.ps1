@@ -33,7 +33,7 @@ if (-not $Agent) {
 $selectedLead = $leadDefinitions[$Agent]
 $codexHome = if ($env:CODEX_HOME) { $env:CODEX_HOME } else { Join-Path $HOME ".codex" }
 $requiredAgents = @("luna_code_analyst.toml", "luna_researcher.toml", "luna_worker.toml")
-if ($Agent -eq "jarvis") { $requiredAgents += "sol_worker.toml" }
+if ($Agent -in @("jarvis", "ultron")) { $requiredAgents += "sol_worker.toml" }
 if ($Agent -eq "ultron") { $requiredAgents += "astra_specialist.toml" }
 foreach ($requiredAgent in $requiredAgents) {
     if (-not (Test-Path (Join-Path $codexHome "agents\$requiredAgent"))) {

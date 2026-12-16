@@ -7,7 +7,7 @@ $ErrorActionPreference = "Stop"
 if ($args.Count -gt 0) { throw "Unsupported launcher arguments. Ultron routing is fixed." }
 
 $codexHome = if ($env:CODEX_HOME) { $env:CODEX_HOME } else { Join-Path $HOME ".codex" }
-foreach ($requiredAgent in @("luna_code_analyst.toml", "luna_researcher.toml", "luna_worker.toml", "astra_specialist.toml")) {
+foreach ($requiredAgent in @("luna_code_analyst.toml", "luna_researcher.toml", "luna_worker.toml", "sol_worker.toml", "astra_specialist.toml")) {
     if (-not (Test-Path (Join-Path $codexHome "agents\$requiredAgent"))) {
         throw "Codex Ultron agent '$requiredAgent' is not installed. Run install.ps1 first."
     }

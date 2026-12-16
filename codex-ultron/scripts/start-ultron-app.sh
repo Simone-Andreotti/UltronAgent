@@ -2,7 +2,7 @@
 set -eu
 
 codex_home=${CODEX_HOME:-"$HOME/.codex"}
-for required_agent in luna_code_analyst.toml luna_researcher.toml luna_worker.toml astra_specialist.toml; do
+for required_agent in luna_code_analyst.toml luna_researcher.toml luna_worker.toml sol_worker.toml astra_specialist.toml; do
     [ -f "$codex_home/agents/$required_agent" ] || { printf '%s\n' "Codex Ultron agent '$required_agent' is not installed. Run install.sh first." >&2; exit 1; }
 done
 [ "$#" -le 1 ] || { printf '%s\n' "Usage: $0 [WORKSPACE]" >&2; exit 2; }

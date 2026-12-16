@@ -56,7 +56,7 @@ esac
 
 codex_home=${CODEX_HOME:-"$HOME/.codex"}
 required_agents="luna_code_analyst.toml luna_researcher.toml luna_worker.toml"
-[ "$agent" = "jarvis" ] && required_agents="$required_agents sol_worker.toml"
+case "$agent" in jarvis|ultron) required_agents="$required_agents sol_worker.toml" ;; esac
 [ "$agent" = "ultron" ] && required_agents="$required_agents astra_specialist.toml"
 for required_agent in $required_agents; do
     [ -f "$codex_home/agents/$required_agent" ] || { printf '%s\n' "Codex Ultron agent '$required_agent' is not installed. Run install.sh first." >&2; exit 1; }

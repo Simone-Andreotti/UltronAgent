@@ -101,16 +101,16 @@ $astraSpecialist = (Get-Content (Join-Path $agentRoot "astra_specialist.toml") -
 Assert-True ($astraSpecialist -match '(?m)^name = "astra_specialist"$') "Astra specialist must preserve its exact native identifier."
 Assert-True ($astraSpecialist -match 'explicitly identifies Ultron as the caller') "Astra specialist must accept work only from Ultron."
 Assert-True ($astraSpecialist -match 'Reject every assignment from Jarvis, Edith, a Luna role, another worker, or any other caller') "Astra specialist must reject every other lead or child caller."
-Assert-True ($astraSpecialist -match 'explains why Luna is insufficient') "Astra specialist must require difficult implementation beyond Luna capability."
-Assert-True ($astraSpecialist -match 'Never accept standalone research, testing, simple checks, simple fixes, or simple implementation') "Astra specialist must leave routine work to Luna."
-Assert-True ($astraSpecialist -match 'complex algorithms, 3D modeling') "Astra specialist must cover difficult algorithm and 3D implementation."
+Assert-True ($astraSpecialist -match 'explains why the Sol worker is insufficient') "Astra specialist must require implementation beyond Sol capability."
+Assert-True ($astraSpecialist -match 'Never accept standalone research, testing, simple checks, simple fixes, simple implementation, or work within Sol capability') "Astra specialist must leave lower-tier work to Luna and Sol."
+Assert-True ($astraSpecialist -match 'complex algorithms, advanced 3D modeling') "Astra specialist must cover the hardest algorithm and 3D implementation."
 Assert-True ($astraSpecialist -match 'Never redesign architecture, orchestrate') "Astra specialist must not orchestrate."
 Assert-True ($astraSpecialist -match '(?m)^\[agents\]\nenabled = false$') "Astra specialist must structurally disable recursive delegation."
 Assert-True ($astraSpecialist -match 'ready milestone is missing or incomplete') "Astra specialist must preserve the persistent plan gate."
 
 $solWorker = (Get-Content (Join-Path $agentRoot "sol_worker.toml") -Raw) -replace "`r`n", "`n"
-Assert-True ($solWorker -match 'explicitly identifies Jarvis as the caller') "Sol worker must accept work only from Jarvis."
-Assert-True ($solWorker -match 'Reject every assignment from Ultron, Edith, a Luna role, another worker, or any other caller') "Sol worker must reject unauthorized callers."
+Assert-True ($solWorker -match 'explicitly identifies Jarvis or Ultron as the caller') "Sol worker must require an authorized lead caller."
+Assert-True ($solWorker -match 'Reject every assignment from Edith, a Luna role, another worker, or any other caller') "Sol worker must reject unauthorized callers."
 Assert-True ($solWorker -match 'explains why Luna is insufficient') "Sol worker must require difficult implementation beyond Luna capability."
 Assert-True ($solWorker -match 'Never accept standalone research, testing, simple checks, simple fixes, or simple implementation') "Sol worker must leave routine work to Luna."
 Assert-True ($solWorker -match 'complex algorithms, 3D modeling') "Sol worker must cover difficult algorithm and 3D implementation."
@@ -208,10 +208,10 @@ foreach ($sourcePath in @("agents\edith.toml", "agents\jarvis.toml", "agents\ult
 
 foreach ($sourcePath in @("agents\ultron.toml", "profiles\ultron.config.toml", "instructions\ultron.md")) {
     $content = Get-Content (Join-Path $packageRoot $sourcePath) -Raw
-    Assert-True ($content -match 'Only Ultron may invoke `astra_specialist` on `gpt-6\.3-astra` with high reasoning for difficult implementation') "$sourcePath must route Ultron's difficult implementation to the Astra specialist."
-    Assert-True ($content -match 'An `astra_specialist` assignment must explicitly identify Ultron as the caller, state why Luna is insufficient') "$sourcePath must gate Astra specialist assignments."
-    Assert-True ($content -match 'Never select or instruct `sol_worker`; that agent is reserved exclusively for Jarvis') "$sourcePath must leave the Sol worker to Jarvis."
-    Assert-True ($content -notmatch 'Only Jarvis and Ultron may invoke|exceptional difficulty and criticality') "$sourcePath contains obsolete Sol or Astra routing."
+    Assert-True ($content -match 'Only Ultron may invoke `astra_specialist` on `gpt-6\.3-astra` with high reasoning for the most difficult implementation, beyond Sol capability') "$sourcePath must route implementation beyond Sol to the Astra specialist."
+    Assert-True ($content -match 'an `astra_specialist` assignment must explicitly identify Ultron as the caller and state why Sol is insufficient') "$sourcePath must gate Astra specialist assignments."
+    Assert-True ($content -match 'Route each step to the cheapest tier that can do it: Luna, then Sol, then Astra') "$sourcePath must route through the Luna, Sol, and Astra tiers."
+    Assert-True ($content -notmatch 'reserved exclusively for Jarvis|exceptional difficulty and criticality') "$sourcePath contains obsolete Sol or Astra routing."
 }
 foreach ($leadName in @("edith", "jarvis")) {
     foreach ($sourcePath in @("agents\$leadName.toml", "profiles\$leadName.config.toml", "instructions\$leadName.md")) {
@@ -232,7 +232,7 @@ foreach ($role in $rolePluginNames) {
 
     $pluginManifest = Get-Content (Join-Path $packageRoot "plugins\$role\plugin.json") -Raw | ConvertFrom-Json
     Assert-True ($pluginManifest.'$schema' -eq "https://agent-plugins.org/schemas/1.0.0/plugin.schema.json") "$role plugin must use the portable plugin schema."
-    Assert-True ($pluginManifest.name -eq $role -and $pluginManifest.version -eq "1.4.0") "$role plugin identity or version is invalid."
+    Assert-True ($pluginManifest.name -eq $role -and $pluginManifest.version -eq "1.4.1") "$role plugin identity or version is invalid."
     Assert-True ($pluginManifest.extensions.'com.openai'.interface.displayName -eq (Get-Culture).TextInfo.ToTitleCase($role)) "$role plugin display name is invalid."
     Assert-True ($pluginManifest.description -match ("(?i)@" + [regex]::Escape($role))) "$role plugin description must support direct mention selection."
     Assert-True (-not $pluginManifest.extensions.'com.openai'.interface.PSObject.Properties['defaultPrompt']) "$role plugin must not define a default prompt."
@@ -250,11 +250,9 @@ foreach ($leadName in @("edith", "jarvis", "ultron")) {
         if ($leadName -eq "edith") {
             Assert-True ($content -match 'Never select or instruct `sol_worker`') "$sourcePath must prohibit Sol worker invocation."
         } else {
-            $difficultWorker = if ($leadName -eq "jarvis") { "sol_worker" } else { "astra_specialist" }
-            if ($leadName -eq "jarvis") {
-                Assert-True ($content -match 'Only Jarvis may invoke `sol_worker`') "$sourcePath must gate Sol worker invocation."
-            }
-            Assert-True ($content -match ('Before spawning `luna_worker` or `' + $difficultWorker + '` for non-trivial work')) "$sourcePath must plan before either worker implements."
+            $workerGate = if ($leadName -eq "jarvis") { '`luna_worker` or `sol_worker`' } else { '`luna_worker`, `sol_worker`, or `astra_specialist`' }
+            Assert-True ($content -match 'Only Jarvis and Ultron may invoke `sol_worker`') "$sourcePath must gate Sol worker invocation."
+            Assert-True ($content -match ('Before spawning ' + $workerGate + ' for non-trivial work')) "$sourcePath must plan before any worker implements."
             Assert-True ($content -match 'testing, simple checks, simple fixes, simple implementations') "$sourcePath must route routine work to Luna."
         }
     }
@@ -276,8 +274,8 @@ Assert-True ($skill -match "first external-evidence action") "Skill must require
 Assert-True ($skill -match [regex]::Escape($codePreflight)) "Skill must require the gated Luna code-analysis preflight."
 Assert-True ($skill -match [regex]::Escape($researchPreflight)) "Skill must require the gated Luna research preflight."
 Assert-True ($skill -match 'Ultron uses `gpt-6\.3-astra` and Jarvis uses `gpt-6\.2-sol`, both with extra high \(`xhigh`\) reasoning') "Skill must route Ultron through Astra and Jarvis through Sol with extra high reasoning."
-Assert-True ($skill -match 'Ultron''s `astra_specialist` uses `gpt-6\.3-astra` with high reasoning; Jarvis''s `sol_worker` uses `gpt-6\.2-sol` with high reasoning') "Skill must document each lead's difficult-implementation worker."
-Assert-True ($skill -match 'Jarvis and Edith must never select or instruct `astra_specialist`; Ultron and Edith must never select or instruct `sol_worker`') "Skill must keep each difficult-implementation worker with its own lead."
+Assert-True ($skill -match 'Jarvis and Ultron share `sol_worker` on `gpt-6\.2-sol` with high reasoning; Ultron''s `astra_specialist` uses `gpt-6\.3-astra` with high reasoning') "Skill must document the Sol and Astra worker tiers."
+Assert-True ($skill -match 'Jarvis and Edith must never select or instruct `astra_specialist`; Edith must never select or instruct `sol_worker`') "Skill must keep each worker tier with its allowed leads."
 Assert-True ($skill -match "bundled Browser plugin") "Skill must require browser validation for web-facing work."
 Assert-True ($metadata -match 'display_name: "Codex Ultron"') "Desktop skill metadata is missing."
 Assert-True ($metadata -match 'default_prompt: .*\$codex-ultron') "Desktop skill metadata must invoke the skill explicitly."
@@ -459,11 +457,14 @@ try {
     $solPath = Join-Path $agentRoot "sol_worker.toml"
     $solContent = Get-Content $solPath -Raw
     Remove-Item $solPath -Force
+    foreach ($leadName in @("jarvis", "ultron")) {
+        $missingSolRejected = $false
+        try { & (Join-Path $PSScriptRoot "start-codex-app.ps1") -Agent $leadName -WorkingDirectory $tempProject } catch { $missingSolRejected = $_.Exception.Message -match "sol_worker.toml" }
+        Assert-True $missingSolRejected "$leadName desktop launcher must reject a missing Sol worker."
+    }
     $missingSolRejected = $false
-    try { & (Join-Path $PSScriptRoot "start-codex-app.ps1") -Agent jarvis -WorkingDirectory $tempProject } catch { $missingSolRejected = $_.Exception.Message -match "sol_worker.toml" }
-    Assert-True $missingSolRejected "Jarvis desktop launcher must reject a missing Sol worker."
-    $ultronWithoutSol = (& (Join-Path $PSScriptRoot "start-codex-app.ps1") -Agent ultron -WorkingDirectory $tempProject) -join "`n"
-    Assert-True ($ultronWithoutSol -match 'model="gpt-6\.3-astra"') "Ultron desktop launcher must not depend on the Jarvis-only Sol worker."
+    try { & (Join-Path $PSScriptRoot "start-ultron-app.ps1") -WorkingDirectory $tempProject } catch { $missingSolRejected = $_.Exception.Message -match "sol_worker.toml" }
+    Assert-True $missingSolRejected "Ultron desktop launcher must reject a missing Sol worker."
     $edithWithoutSol = (& (Join-Path $PSScriptRoot "start-codex-app.ps1") -Agent edith -WorkingDirectory $tempProject) -join "`n"
     Assert-True ($edithWithoutSol -match 'model="gpt-6-luna"') "Edith desktop launcher must not depend on the Sol worker."
     Set-Content -Path $solPath -Value $solContent -Encoding UTF8
