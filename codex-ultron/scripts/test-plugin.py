@@ -14,10 +14,11 @@ source_package = Path(__file__).resolve().parents[1]
 codex = shutil.which("codex")
 assert codex, "Codex CLI is required"
 roles = ("ultron", "jarvis", "edith")
-plugin_version = "1.3.1"
+plugin_version = "1.4.0"
 display_names = {role: role.title() for role in roles}
 
-with tempfile.TemporaryDirectory(prefix="codex-ultron-plugin-") as temporary:
+# On Windows the stopped app server can hold CODEX_HOME for a moment after exit.
+with tempfile.TemporaryDirectory(prefix="codex-ultron-plugin-", ignore_cleanup_errors=True) as temporary:
     temporary_root = Path(temporary)
     package = temporary_root / "package"
     shutil.copytree(source_package, package, ignore=shutil.ignore_patterns(".plugin-build", "__pycache__"))
@@ -148,6 +149,9 @@ with tempfile.TemporaryDirectory(prefix="codex-ultron-plugin-") as temporary:
     for source in (package / "agents").glob("*.toml"):
         assert (codex_home / "agents" / source.name).read_bytes() == source.read_bytes()
     assert tomllib.loads((codex_home / "agents/sol_worker.toml").read_text(encoding="utf-8"))["model"] == "gpt-6.2-sol"
+    assert tomllib.loads((codex_home / "agents/astra_specialist.toml").read_text(encoding="utf-8"))["model"] == "gpt-6.3-astra"
+    assert tomllib.loads((codex_home / "agents/ultron.toml").read_text(encoding="utf-8"))["model"] == "gpt-6.3-astra"
+    assert tomllib.loads((codex_home / "ultron.config.toml").read_text(encoding="utf-8"))["model"] == "gpt-6.3-astra"
 
     for role in ("edith", "luna_code_analyst", "luna_researcher", "luna_worker"):
         agent = tomllib.loads((codex_home / "agents" / f"{role}.toml").read_text(encoding="utf-8"))

@@ -13,7 +13,7 @@ if ($args.Count -gt 0) {
 $leadDefinitions = @{
     edith = @{ Model = "gpt-6-luna"; Effort = "max"; Instructions = "edith.md"; Label = "Edith" }
     jarvis = @{ Model = "gpt-6.2-sol"; Effort = "xhigh"; Instructions = "jarvis.md"; Label = "Jarvis" }
-    ultron = @{ Model = "gpt-6.2-sol"; Effort = "xhigh"; Instructions = "ultron.md"; Label = "Ultron" }
+    ultron = @{ Model = "gpt-6.3-astra"; Effort = "xhigh"; Instructions = "ultron.md"; Label = "Ultron" }
 }
 
 if (-not $Agent) {
@@ -33,7 +33,7 @@ if (-not $Agent) {
 $selectedLead = $leadDefinitions[$Agent]
 $codexHome = if ($env:CODEX_HOME) { $env:CODEX_HOME } else { Join-Path $HOME ".codex" }
 $requiredAgents = @("luna_code_analyst.toml", "luna_researcher.toml", "luna_worker.toml")
-if ($Agent -in @("jarvis", "ultron")) { $requiredAgents += "sol_worker.toml" }
+if ($Agent -eq "jarvis") { $requiredAgents += "sol_worker.toml" }
 if ($Agent -eq "ultron") { $requiredAgents += "astra_specialist.toml" }
 foreach ($requiredAgent in $requiredAgents) {
     if (-not (Test-Path (Join-Path $codexHome "agents\$requiredAgent"))) {

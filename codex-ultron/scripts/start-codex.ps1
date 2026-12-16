@@ -16,7 +16,7 @@ if ($args.Count -gt 0) {
 $leadDefinitions = @{
     edith = @{ Profile = "edith"; Model = "gpt-6-luna"; Effort = "max"; Label = "Edith"; Greeting = "Edith at your service." }
     jarvis = @{ Profile = "jarvis"; Model = "gpt-6.2-sol"; Effort = "xhigh"; Label = "Jarvis"; Greeting = "Jarvis at your service." }
-    ultron = @{ Profile = "ultron"; Model = "gpt-6.2-sol"; Effort = "xhigh"; Label = "Ultron"; Greeting = "Lowly human, let Ultron manage the rest." }
+    ultron = @{ Profile = "ultron"; Model = "gpt-6.3-astra"; Effort = "xhigh"; Label = "Ultron"; Greeting = "Lowly human, let Ultron manage the rest." }
 }
 
 if (-not $Agent) {

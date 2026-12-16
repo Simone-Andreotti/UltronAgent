@@ -7,9 +7,9 @@ $agentRoot = Join-Path $packageRoot "agents"
 $profileRoot = Join-Path $packageRoot "profiles"
 $expectedAgents = @{
     "edith.toml" = "gpt-6-luna"
-    "ultron.toml" = "gpt-6.2-sol"
+    "ultron.toml" = "gpt-6.3-astra"
     "jarvis.toml" = "gpt-6.2-sol"
-    "astra_specialist.toml" = "gpt-6.2-astra"
+    "astra_specialist.toml" = "gpt-6.3-astra"
     "luna_code_analyst.toml" = "gpt-6-luna"
     "luna_researcher.toml" = "gpt-6-luna"
     "luna_worker.toml" = "gpt-6-luna"
@@ -27,7 +27,7 @@ $expectedAgentEfforts = @{
 }
 $expectedProfiles = @{
     "edith.config.toml" = "gpt-6-luna"
-    "ultron.config.toml" = "gpt-6.2-sol"
+    "ultron.config.toml" = "gpt-6.3-astra"
     "jarvis.config.toml" = "gpt-6.2-sol"
 }
 $expectedProfileEfforts = @{
@@ -99,16 +99,18 @@ foreach ($readOnlyFile in @("luna_code_analyst.toml", "luna_researcher.toml")) {
 
 $astraSpecialist = (Get-Content (Join-Path $agentRoot "astra_specialist.toml") -Raw) -replace "`r`n", "`n"
 Assert-True ($astraSpecialist -match '(?m)^name = "astra_specialist"$') "Astra specialist must preserve its exact native identifier."
-Assert-True ($astraSpecialist -match 'assigned by Ultron') "Astra specialist must accept work only from Ultron."
-Assert-True ($astraSpecialist -match 'Reject every assignment from Jarvis, Edith, a Luna role') "Astra specialist must reject every other lead or child caller."
-Assert-True ($astraSpecialist -match 'exceptional-difficulty and criticality gates') "Astra specialist must require both routing gates."
-Assert-True ($astraSpecialist -match 'Never orchestrate') "Astra specialist must not orchestrate."
-Assert-True ($astraSpecialist -match 'primary purpose is review, testing, checking, validation, verification, QA') "Astra specialist must not be used as a checking agent."
+Assert-True ($astraSpecialist -match 'explicitly identifies Ultron as the caller') "Astra specialist must accept work only from Ultron."
+Assert-True ($astraSpecialist -match 'Reject every assignment from Jarvis, Edith, a Luna role, another worker, or any other caller') "Astra specialist must reject every other lead or child caller."
+Assert-True ($astraSpecialist -match 'explains why Luna is insufficient') "Astra specialist must require difficult implementation beyond Luna capability."
+Assert-True ($astraSpecialist -match 'Never accept standalone research, testing, simple checks, simple fixes, or simple implementation') "Astra specialist must leave routine work to Luna."
+Assert-True ($astraSpecialist -match 'complex algorithms, 3D modeling') "Astra specialist must cover difficult algorithm and 3D implementation."
+Assert-True ($astraSpecialist -match 'Never redesign architecture, orchestrate') "Astra specialist must not orchestrate."
 Assert-True ($astraSpecialist -match '(?m)^\[agents\]\nenabled = false$') "Astra specialist must structurally disable recursive delegation."
+Assert-True ($astraSpecialist -match 'ready milestone is missing or incomplete') "Astra specialist must preserve the persistent plan gate."
 
 $solWorker = (Get-Content (Join-Path $agentRoot "sol_worker.toml") -Raw) -replace "`r`n", "`n"
-Assert-True ($solWorker -match 'explicitly identifies Jarvis or Ultron as the caller') "Sol worker must require an authorized lead caller."
-Assert-True ($solWorker -match 'Reject every assignment from Edith, a Luna role, another worker, or any other caller') "Sol worker must reject unauthorized callers."
+Assert-True ($solWorker -match 'explicitly identifies Jarvis as the caller') "Sol worker must accept work only from Jarvis."
+Assert-True ($solWorker -match 'Reject every assignment from Ultron, Edith, a Luna role, another worker, or any other caller') "Sol worker must reject unauthorized callers."
 Assert-True ($solWorker -match 'explains why Luna is insufficient') "Sol worker must require difficult implementation beyond Luna capability."
 Assert-True ($solWorker -match 'Never accept standalone research, testing, simple checks, simple fixes, or simple implementation') "Sol worker must leave routine work to Luna."
 Assert-True ($solWorker -match 'complex algorithms, 3D modeling') "Sol worker must cover difficult algorithm and 3D implementation."
@@ -206,9 +208,10 @@ foreach ($sourcePath in @("agents\edith.toml", "agents\jarvis.toml", "agents\ult
 
 foreach ($sourcePath in @("agents\ultron.toml", "profiles\ultron.config.toml", "instructions\ultron.md")) {
     $content = Get-Content (Join-Path $packageRoot $sourcePath) -Raw
-    Assert-True ($content -match 'Only Ultron may select the exact `astra_specialist` agent') "$sourcePath must reserve Astra specialist selection to Ultron."
-    Assert-True ($content -match 'exceptionally difficult, critical, self-contained execution task') "$sourcePath must enforce the Astra difficulty and criticality gate."
-    Assert-True ($content -match 'Never use `astra_specialist` for orchestration, planning, analysis, research, routine implementation, review, testing, checks, validation, QA, integration acceptance, or final acceptance') "$sourcePath must forbid Astra orchestration and checking work."
+    Assert-True ($content -match 'Only Ultron may invoke `astra_specialist` on `gpt-6\.3-astra` with high reasoning for difficult implementation') "$sourcePath must route Ultron's difficult implementation to the Astra specialist."
+    Assert-True ($content -match 'An `astra_specialist` assignment must explicitly identify Ultron as the caller, state why Luna is insufficient') "$sourcePath must gate Astra specialist assignments."
+    Assert-True ($content -match 'Never select or instruct `sol_worker`; that agent is reserved exclusively for Jarvis') "$sourcePath must leave the Sol worker to Jarvis."
+    Assert-True ($content -notmatch 'Only Jarvis and Ultron may invoke|exceptional difficulty and criticality') "$sourcePath contains obsolete Sol or Astra routing."
 }
 foreach ($leadName in @("edith", "jarvis")) {
     foreach ($sourcePath in @("agents\$leadName.toml", "profiles\$leadName.config.toml", "instructions\$leadName.md")) {
@@ -229,7 +232,7 @@ foreach ($role in $rolePluginNames) {
 
     $pluginManifest = Get-Content (Join-Path $packageRoot "plugins\$role\plugin.json") -Raw | ConvertFrom-Json
     Assert-True ($pluginManifest.'$schema' -eq "https://agent-plugins.org/schemas/1.0.0/plugin.schema.json") "$role plugin must use the portable plugin schema."
-    Assert-True ($pluginManifest.name -eq $role -and $pluginManifest.version -eq "1.3.1") "$role plugin identity or version is invalid."
+    Assert-True ($pluginManifest.name -eq $role -and $pluginManifest.version -eq "1.4.0") "$role plugin identity or version is invalid."
     Assert-True ($pluginManifest.extensions.'com.openai'.interface.displayName -eq (Get-Culture).TextInfo.ToTitleCase($role)) "$role plugin display name is invalid."
     Assert-True ($pluginManifest.description -match ("(?i)@" + [regex]::Escape($role))) "$role plugin description must support direct mention selection."
     Assert-True (-not $pluginManifest.extensions.'com.openai'.interface.PSObject.Properties['defaultPrompt']) "$role plugin must not define a default prompt."
@@ -247,8 +250,11 @@ foreach ($leadName in @("edith", "jarvis", "ultron")) {
         if ($leadName -eq "edith") {
             Assert-True ($content -match 'Never select or instruct `sol_worker`') "$sourcePath must prohibit Sol worker invocation."
         } else {
-            Assert-True ($content -match 'Only Jarvis and Ultron may invoke `sol_worker`') "$sourcePath must gate Sol worker invocation."
-            Assert-True ($content -match 'Before spawning `luna_worker` or `sol_worker` for non-trivial work') "$sourcePath must plan before either worker implements."
+            $difficultWorker = if ($leadName -eq "jarvis") { "sol_worker" } else { "astra_specialist" }
+            if ($leadName -eq "jarvis") {
+                Assert-True ($content -match 'Only Jarvis may invoke `sol_worker`') "$sourcePath must gate Sol worker invocation."
+            }
+            Assert-True ($content -match ('Before spawning `luna_worker` or `' + $difficultWorker + '` for non-trivial work')) "$sourcePath must plan before either worker implements."
             Assert-True ($content -match 'testing, simple checks, simple fixes, simple implementations') "$sourcePath must route routine work to Luna."
         }
     }
@@ -269,9 +275,9 @@ Assert-True ($skill -notmatch 'primary Codex thread|does not receive the native 
 Assert-True ($skill -match "first external-evidence action") "Skill must require Luna research before direct external research."
 Assert-True ($skill -match [regex]::Escape($codePreflight)) "Skill must require the gated Luna code-analysis preflight."
 Assert-True ($skill -match [regex]::Escape($researchPreflight)) "Skill must require the gated Luna research preflight."
-Assert-True ($skill -match 'Ultron and Jarvis use `gpt-6\.2-sol` with extra high \(`xhigh`\) reasoning') "Skill must route Ultron and Jarvis through Sol with extra high reasoning."
-Assert-True ($skill -match '`astra_specialist`.*`gpt-6.2-astra` with high reasoning') "Skill must document the Astra high specialist."
-Assert-True ($skill -match 'Jarvis and Edith must never select or instruct it') "Skill must prohibit non-Ultron Astra delegation."
+Assert-True ($skill -match 'Ultron uses `gpt-6\.3-astra` and Jarvis uses `gpt-6\.2-sol`, both with extra high \(`xhigh`\) reasoning') "Skill must route Ultron through Astra and Jarvis through Sol with extra high reasoning."
+Assert-True ($skill -match 'Ultron''s `astra_specialist` uses `gpt-6\.3-astra` with high reasoning; Jarvis''s `sol_worker` uses `gpt-6\.2-sol` with high reasoning') "Skill must document each lead's difficult-implementation worker."
+Assert-True ($skill -match 'Jarvis and Edith must never select or instruct `astra_specialist`; Ultron and Edith must never select or instruct `sol_worker`') "Skill must keep each difficult-implementation worker with its own lead."
 Assert-True ($skill -match "bundled Browser plugin") "Skill must require browser validation for web-facing work."
 Assert-True ($metadata -match 'display_name: "Codex Ultron"') "Desktop skill metadata is missing."
 Assert-True ($metadata -match 'default_prompt: .*\$codex-ultron') "Desktop skill metadata must invoke the skill explicitly."
@@ -295,16 +301,16 @@ Assert-True ($repositoryReadme -notmatch 'Ultron for Codex|starting prompts|\$co
 
 $launchers = @{
     "start-edith.ps1" = @("edith", "gpt-6-luna", "max")
-    "start-ultron.ps1" = @("ultron", "gpt-6.2-sol", "xhigh")
+    "start-ultron.ps1" = @("ultron", "gpt-6.3-astra", "xhigh")
     "start-jarvis.ps1" = @("jarvis", "gpt-6.2-sol", "xhigh")
     "start-edith.sh" = @("edith", "gpt-6-luna", "max")
-    "start-ultron.sh" = @("ultron", "gpt-6.2-sol", "xhigh")
+    "start-ultron.sh" = @("ultron", "gpt-6.3-astra", "xhigh")
     "start-jarvis.sh" = @("jarvis", "gpt-6.2-sol", "xhigh")
     "start-edith-app.ps1" = @("edith", "gpt-6-luna", "max")
-    "start-ultron-app.ps1" = @("ultron", "gpt-6.2-sol", "xhigh")
+    "start-ultron-app.ps1" = @("ultron", "gpt-6.3-astra", "xhigh")
     "start-jarvis-app.ps1" = @("jarvis", "gpt-6.2-sol", "xhigh")
     "start-edith-app.sh" = @("edith", "gpt-6-luna", "max")
-    "start-ultron-app.sh" = @("ultron", "gpt-6.2-sol", "xhigh")
+    "start-ultron-app.sh" = @("ultron", "gpt-6.3-astra", "xhigh")
     "start-jarvis-app.sh" = @("jarvis", "gpt-6.2-sol", "xhigh")
 }
 foreach ($launcher in $launchers.Keys) {
@@ -356,7 +362,7 @@ Assert-True ($unifiedCli -match "Choose a Codex lead:") "Unified CLI launcher is
 foreach ($mapping in @(
     'edith = @{ Profile = "edith"; Model = "gpt-6-luna"; Effort = "max"',
     'jarvis = @{ Profile = "jarvis"; Model = "gpt-6\.2-sol"; Effort = "xhigh"',
-    'ultron = @{ Profile = "ultron"; Model = "gpt-6\.2-sol"; Effort = "xhigh"'
+    'ultron = @{ Profile = "ultron"; Model = "gpt-6\.3-astra"; Effort = "xhigh"'
 )) {
     Assert-True ($unifiedCli -match $mapping) "Unified CLI launcher has an invalid role mapping: $mapping"
 }
@@ -365,7 +371,7 @@ Assert-True ($unifiedApp -match "Choose a Codex lead for the desktop app:") "Uni
 foreach ($mapping in @(
     'edith = @{ Model = "gpt-6-luna"; Effort = "max"; Instructions = "edith\.md"',
     'jarvis = @{ Model = "gpt-6\.2-sol"; Effort = "xhigh"; Instructions = "jarvis\.md"',
-    'ultron = @{ Model = "gpt-6\.2-sol"; Effort = "xhigh"; Instructions = "ultron\.md"'
+    'ultron = @{ Model = "gpt-6\.3-astra"; Effort = "xhigh"; Instructions = "ultron\.md"'
 )) {
     Assert-True ($unifiedApp -match $mapping) "Unified app launcher has an invalid role mapping: $mapping"
 }
@@ -374,14 +380,14 @@ $unifiedAppShell = Get-Content (Join-Path $PSScriptRoot "start-codex-app.sh") -R
 foreach ($mapping in @(
     'edith\) profile="edith"; model="gpt-6-luna"; effort="max"',
     'jarvis\) profile="jarvis"; model="gpt-6\.2-sol"; effort="xhigh"',
-    'ultron\) profile="ultron"; model="gpt-6\.2-sol"; effort="xhigh"'
+    'ultron\) profile="ultron"; model="gpt-6\.3-astra"; effort="xhigh"'
 )) {
     Assert-True ($unifiedShell -match $mapping) "Unified shell launcher has an invalid role mapping: $mapping"
 }
 foreach ($mapping in @(
     'edith\) model="gpt-6-luna"; effort="max"; instructions_file="edith\.md"',
     'jarvis\) model="gpt-6\.2-sol"; effort="xhigh"; instructions_file="jarvis\.md"',
-    'ultron\) model="gpt-6\.2-sol"; effort="xhigh"; instructions_file="ultron\.md"'
+    'ultron\) model="gpt-6\.3-astra"; effort="xhigh"; instructions_file="ultron\.md"'
 )) {
     Assert-True ($unifiedAppShell -match $mapping) "Unified app shell launcher has an invalid role mapping: $mapping"
 }
@@ -431,13 +437,13 @@ try {
     Remove-Item Env:CODEX_ULTRON_FULL_ACCESS -ErrorAction SilentlyContinue
     $defaultCliInvocation = (& (Join-Path $PSScriptRoot "start-ultron.ps1") -Prompt "mock") -join "`n"
     Assert-True ($defaultCliInvocation -match 'dangerously-bypass-approvals-and-sandbox') "CLI launcher must default to full access."
-    Assert-True ($defaultCliInvocation -match 'gpt-6\.2-sol' -and $defaultCliInvocation -match 'model_reasoning_effort="xhigh"') "CLI launcher mock must select Ultron Sol with extra high reasoning."
+    Assert-True ($defaultCliInvocation -match 'gpt-6\.3-astra' -and $defaultCliInvocation -match 'model_reasoning_effort="xhigh"') "CLI launcher mock must select Ultron Astra with extra high reasoning."
     $env:CODEX_ULTRON_FULL_ACCESS = "false"
     $restrictedCliInvocation = (& (Join-Path $PSScriptRoot "start-ultron.ps1") -Prompt "mock") -join "`n"
     Assert-True ($restrictedCliInvocation -match 'sandbox_mode="workspace-write"') "CLI restricted opt-out must force workspace-write."
     Remove-Item Env:CODEX_ULTRON_FULL_ACCESS -ErrorAction SilentlyContinue
     $defaultAppInvocation = (& (Join-Path $PSScriptRoot "start-ultron-app.ps1") -WorkingDirectory $tempProject) -join "`n"
-    Assert-True ($defaultAppInvocation -match 'model="gpt-6\.2-sol"' -and $defaultAppInvocation -match 'model_reasoning_effort="xhigh"') "Desktop launcher mock must select Ultron Sol with extra high reasoning."
+    Assert-True ($defaultAppInvocation -match 'model="gpt-6\.3-astra"' -and $defaultAppInvocation -match 'model_reasoning_effort="xhigh"') "Desktop launcher mock must select Ultron Astra with extra high reasoning."
     Assert-True ($defaultAppInvocation -match 'sandbox_mode="danger-full-access"') "Desktop launcher must default to full access."
     Assert-True ($defaultAppInvocation -match 'agents\.enabled=true') "Desktop launcher must enable native subagents."
     Assert-True ($defaultAppInvocation -match 'agents\.max_concurrent_threads_per_session=6') "Desktop launcher must set the supported subagent concurrency limit."
@@ -453,11 +459,11 @@ try {
     $solPath = Join-Path $agentRoot "sol_worker.toml"
     $solContent = Get-Content $solPath -Raw
     Remove-Item $solPath -Force
-    foreach ($leadName in @("jarvis", "ultron")) {
-        $missingSolRejected = $false
-        try { & (Join-Path $PSScriptRoot "start-codex-app.ps1") -Agent $leadName -WorkingDirectory $tempProject } catch { $missingSolRejected = $_.Exception.Message -match "sol_worker.toml" }
-        Assert-True $missingSolRejected "$leadName desktop launcher must reject a missing Sol worker."
-    }
+    $missingSolRejected = $false
+    try { & (Join-Path $PSScriptRoot "start-codex-app.ps1") -Agent jarvis -WorkingDirectory $tempProject } catch { $missingSolRejected = $_.Exception.Message -match "sol_worker.toml" }
+    Assert-True $missingSolRejected "Jarvis desktop launcher must reject a missing Sol worker."
+    $ultronWithoutSol = (& (Join-Path $PSScriptRoot "start-codex-app.ps1") -Agent ultron -WorkingDirectory $tempProject) -join "`n"
+    Assert-True ($ultronWithoutSol -match 'model="gpt-6\.3-astra"') "Ultron desktop launcher must not depend on the Jarvis-only Sol worker."
     $edithWithoutSol = (& (Join-Path $PSScriptRoot "start-codex-app.ps1") -Agent edith -WorkingDirectory $tempProject) -join "`n"
     Assert-True ($edithWithoutSol -match 'model="gpt-6-luna"') "Edith desktop launcher must not depend on the Sol worker."
     Set-Content -Path $solPath -Value $solContent -Encoding UTF8
@@ -583,7 +589,7 @@ try {
             Write-Warning "Codex debug prompt-input is unavailable; skipped effective instruction rendering checks."
         }
         $desktopInstructions = Get-Content (Join-Path $packageRoot "instructions\ultron.md") -Raw | ConvertTo-Json -Compress
-        & codex --config 'model="gpt-6.2-sol"' --config 'model_reasoning_effort="xhigh"' --config 'approval_policy="never"' --config 'sandbox_mode="danger-full-access"' --config 'web_search="live"' --config 'plugins."browser@openai-bundled".enabled=true' --config "developer_instructions=$desktopInstructions" mcp list | Out-Null
+        & codex --config 'model="gpt-6.3-astra"' --config 'model_reasoning_effort="xhigh"' --config 'approval_policy="never"' --config 'sandbox_mode="danger-full-access"' --config 'web_search="live"' --config 'plugins."browser@openai-bundled".enabled=true' --config "developer_instructions=$desktopInstructions" mcp list | Out-Null
         Assert-True ($LASTEXITCODE -eq 0) "Codex failed to load desktop-style Ultron configuration."
     } else {
         Write-Warning "Codex CLI not found; skipped executable profile checks."

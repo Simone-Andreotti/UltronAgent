@@ -50,13 +50,13 @@ fi
 case "$agent" in
     edith) model="gpt-6-luna"; effort="max"; instructions_file="edith.md" ;;
     jarvis) model="gpt-6.2-sol"; effort="xhigh"; instructions_file="jarvis.md" ;;
-    ultron) model="gpt-6.2-sol"; effort="xhigh"; instructions_file="ultron.md" ;;
+    ultron) model="gpt-6.3-astra"; effort="xhigh"; instructions_file="ultron.md" ;;
     *) printf 'Unknown lead: %s\n' "$agent" >&2; exit 2 ;;
 esac
 
 codex_home=${CODEX_HOME:-"$HOME/.codex"}
 required_agents="luna_code_analyst.toml luna_researcher.toml luna_worker.toml"
-case "$agent" in jarvis|ultron) required_agents="$required_agents sol_worker.toml" ;; esac
+[ "$agent" = "jarvis" ] && required_agents="$required_agents sol_worker.toml"
 [ "$agent" = "ultron" ] && required_agents="$required_agents astra_specialist.toml"
 for required_agent in $required_agents; do
     [ -f "$codex_home/agents/$required_agent" ] || { printf '%s\n' "Codex Ultron agent '$required_agent' is not installed. Run install.sh first." >&2; exit 1; }

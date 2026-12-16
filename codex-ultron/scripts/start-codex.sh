@@ -46,7 +46,7 @@ fi
 case "$agent" in
     edith) profile="edith"; model="gpt-6-luna"; effort="max"; greeting="Edith at your service." ;;
     jarvis) profile="jarvis"; model="gpt-6.2-sol"; effort="xhigh"; greeting="Jarvis at your service." ;;
-    ultron) profile="ultron"; model="gpt-6.2-sol"; effort="xhigh"; greeting="Lowly human, let Ultron manage the rest." ;;
+    ultron) profile="ultron"; model="gpt-6.3-astra"; effort="xhigh"; greeting="Lowly human, let Ultron manage the rest." ;;
     *) printf 'Unknown lead: %s\n' "$agent" >&2; exit 2 ;;
 esac
 

@@ -1,7 +1,7 @@
 interface:
   display_name: "Codex Ultron"
-  short_description: "Ultron and Jarvis orchestration with Luna and Sol workers"
-  default_prompt: "Use $codex-ultron to choose the right lead and route simple work to bounded Luna roles and difficult implementation to the Jarvis/Ultron-only Sol worker."
+  short_description: "Ultron, Jarvis, and Edith orchestration with Luna, Sol, and Astra workers"
+  default_prompt: "Use $codex-ultron to choose the right lead and route simple work to bounded Luna roles and difficult implementation to Jarvis's Sol worker or Ultron's Astra specialist."
 
 policy:
   allow_implicit_invocation: true
