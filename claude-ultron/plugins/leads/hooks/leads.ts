@@ -19,16 +19,16 @@ export const LEADS: Readonly<Record<LeadId, Lead>> = {
   ultron: {
     id: 'ultron',
     label: 'Ultron',
-    model: 'claude-opus-5-5',
-    modelLabel: 'Opus 5.5',
+    model: 'claude-opus-5-6',
+    modelLabel: 'Opus 5.6',
     effort: 'xhigh',
     workers: [...HAIKU_ROLES, 'leads:sonnet-worker', 'leads:opus-specialist', 'leads:opus-reviewer'],
   },
   jarvis: {
     id: 'jarvis',
     label: 'Jarvis',
-    model: 'claude-sonnet-5-5',
-    modelLabel: 'Sonnet 5.5',
+    model: 'claude-sonnet-5-6',
+    modelLabel: 'Sonnet 5.6',
     effort: 'xhigh',
     workers: [...HAIKU_ROLES, 'leads:sonnet-worker'],
   },
@@ -82,15 +82,32 @@ const unquoted = (text: string) => text.replace(QUOTED, quoted => quoted.replace
 
 export const namesLead = (text: string) => NAMED.test(unquoted(text))
 
-export const parseMention = (text: string): { lead: Lead; task: string; isScoped: boolean } | undefined => {
+export type UltraMode = 'ultra' | 'ultra-off'
+
+// `/ultra` as the first word said to a lead. Anywhere else it is talk about the
+// command, and `/ultra/x` is a path. `off` alone ends it, also quoted or with a full
+// stop, since taking that for a task would leave an unlimited mode on.
+export const parseUltra = (said: string): { mode: UltraMode; task: string } | undefined => {
+  const command = /^\s*\/(?:leads:)?ultra(?=\s|$)/i.exec(said)
+  if (!command) return undefined
+
+  const task = said.slice(command[0].length).trim()
+
+  return /^[^\p{L}\p{N}]*off[^\p{L}\p{N}]*$/iu.test(task) ? { mode: 'ultra-off', task: '' } : { mode: 'ultra', task }
+}
+
+export const parseMention = (text: string): { lead: Lead; task: string; isScoped: boolean; ultra?: UltraMode } | undefined => {
   const first = [...unquoted(text).matchAll(MENTION)][0]
   if (!first) return undefined
 
   const handle = first.index + first[0].indexOf('@')
+  const said = text.slice(first.index + first[0].length)
+  const ultra = parseUltra(said)
 
   return {
     lead: LEADS[first[1].toLowerCase() as LeadId],
-    task: (text.slice(0, handle) + text.slice(first.index + first[0].length)).trim(),
+    task: (text.slice(0, handle) + (ultra ? ultra.task : said)).trim(),
     isScoped: /leads:/i.test(first[0]),
+    ultra: ultra?.mode,
   }
 }

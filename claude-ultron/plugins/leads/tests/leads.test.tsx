@@ -1,7 +1,7 @@
 import { expect, mock, test } from 'claude-code/testing'
 import type { On } from 'claude-code'
 
-import { LEADS, leadFromAgentName, namesLead, parseMention } from '../hooks/leads'
+import { LEADS, leadFromAgentName, namesLead, parseMention, parseUltra } from '../hooks/leads'
 
 const BAND = {
   plugin: 'leads',
@@ -22,9 +22,10 @@ type World = {
   ownAgentFiles?: string[]
   settings?: Record<string, unknown>
   onTool?: (input: { task_id: string }) => void
+  refusal?: () => string | undefined
 }
 
-const world = (on: On, { env = {}, agents = [], messages = [], entries = {}, isBlocked = () => false, folders = [], ownAgentFiles = [], settings = {}, onTool }: World = {}) => {
+const world = (on: On, { env = {}, agents = [], messages = [], entries = {}, isBlocked = () => false, folders = [], ownAgentFiles = [], settings = {}, onTool, refusal }: World = {}) => {
   const store = new Map<string, unknown>(Object.entries(entries))
   const health = { isBroken: false }
   const guarded = <T,>(answer: () => T) => {
@@ -47,8 +48,9 @@ const world = (on: On, { env = {}, agents = [], messages = [], entries = {}, isB
   on('prompt.submit', (_, e) => (isBlocked(e.text) ? { drop: 'blocked' } : { text: e.text, context: e.context }))
   on('tool.call', async (_, e) => {
     onTool?.(e as never)
+    const deny = refusal?.()
 
-    return { result: {} } as never
+    return (deny ? { deny } : { result: {} }) as never
   })
 
   return { store, health }
@@ -150,8 +152,8 @@ test('agent names resolve bare and scoped', () => {
 })
 
 test('every lead has its requested model and effort', () => {
-  expect([LEADS.ultron.model, LEADS.ultron.effort]).toEqual(['claude-opus-5-5', 'xhigh'])
-  expect([LEADS.jarvis.model, LEADS.jarvis.effort]).toEqual(['claude-sonnet-5-5', 'xhigh'])
+  expect([LEADS.ultron.model, LEADS.ultron.effort]).toEqual(['claude-opus-5-6', 'xhigh'])
+  expect([LEADS.jarvis.model, LEADS.jarvis.effort]).toEqual(['claude-sonnet-5-6', 'xhigh'])
   expect([LEADS.edith.model, LEADS.edith.effort]).toEqual(['claude-haiku-5-5', 'max'])
 })
 
@@ -160,14 +162,14 @@ test('a selection pins the main loop, and a worker keeps its file\'s model and e
   world(on, { agents })
   const sent = stepped(on)
 
-  await step($, 'claude-opus-5-5')
+  await step($, 'claude-opus-5-6')
   await $.prompt.submit({ text: '@edith tidy', origin: { kind: 'composer' } })
   agents.push({ id: 'worker-1', type: 'leads:haiku-worker', status: 'running' })
-  await step($, 'claude-opus-5-5')
+  await step($, 'claude-opus-5-6')
   await step($, 'claude-haiku-5-5', 'worker-1')
 
   expect(sent).toEqual([
-    { model: 'claude-opus-5-5', effort: 'medium' },
+    { model: 'claude-opus-5-6', effort: 'medium' },
     { model: 'claude-haiku-5-5', effort: 'max' },
     { model: 'claude-haiku-5-5', effort: 'max' },
   ])
@@ -180,12 +182,12 @@ test('a forked skill runs on the lead, the engine\'s own forks are left alone', 
 
   await $.prompt.submit({ text: '@edith tidy', origin: { kind: 'composer' } })
   agents.push({ id: 'fork-1', type: 'general-purpose', status: 'running' })
-  await step($, 'claude-opus-5-5', 'fork-1')
-  await step($, 'claude-opus-5-5', 'compaction-fork')
+  await step($, 'claude-opus-5-6', 'fork-1')
+  await step($, 'claude-opus-5-6', 'compaction-fork')
 
   expect(sent).toEqual([
     { model: 'claude-haiku-5-5', effort: 'max' },
-    { model: 'claude-opus-5-5', effort: 'medium' },
+    { model: 'claude-opus-5-6', effort: 'medium' },
   ])
 })
 
@@ -205,7 +207,8 @@ test('a worker whose request stays silent is stopped, and one that answers is no
 
   await $.prompt.submit({ text: '@edith go', origin: { kind: 'composer' } })
   agents.push({ id: 'hung', type: 'leads:haiku-worker', status: 'running' }, { id: 'slow', type: 'leads:haiku-worker', status: 'running' })
-  void step($, 'claude-haiku-5-5', 'hung')
+  // It never answers, so it is cut off some time after this test, in any later one.
+  step($, 'claude-haiku-5-5', 'hung').catch(() => {})
   const slow = step($, 'claude-haiku-5-5', 'slow')
   await clock.settle()
   await clock.advance(4 * 60 * 1000)
@@ -225,13 +228,13 @@ test('a change of lead leaves running agents on what they run on', async ($, on)
   agents.push({ id: 'fork-1', type: 'general-purpose', status: 'running' }, { id: 'worker-1', type: 'leads:opus-specialist', status: 'running' })
   await $.prompt.submit({ text: '@edith next', origin: { kind: 'composer' } })
   await step($, 'claude-haiku-5-5', 'plain-1')
-  await step($, 'claude-sonnet-5-5', 'fork-1')
-  await step($, 'claude-opus-5-5', 'worker-1')
+  await step($, 'claude-sonnet-5-6', 'fork-1')
+  await step($, 'claude-opus-5-6', 'worker-1')
 
   expect(sent).toEqual([
     { model: 'claude-haiku-5-5', effort: 'medium' },
-    { model: 'claude-opus-5-5', effort: 'xhigh' },
-    { model: 'claude-opus-5-5', effort: 'xhigh' },
+    { model: 'claude-opus-5-6', effort: 'xhigh' },
+    { model: 'claude-opus-5-6', effort: 'xhigh' },
   ])
 })
 
@@ -240,12 +243,12 @@ test('a model that moves after selection stands, until a lead is selected again'
   const sent = stepped(on)
 
   await $.prompt.submit({ text: '@ultron go', origin: { kind: 'composer' } })
-  await step($, 'claude-sonnet-5-5')
+  await step($, 'claude-sonnet-5-6')
   await step($, 'claude-opus-4-8')
   await $.prompt.submit({ text: '@ultron again', origin: { kind: 'composer' } })
   await step($, 'claude-opus-4-8')
 
-  expect(sent.map(s => s.model)).toEqual(['claude-opus-5-5', 'claude-opus-4-8', 'claude-opus-5-5'])
+  expect(sent.map(s => s.model)).toEqual(['claude-opus-5-6', 'claude-opus-4-8', 'claude-opus-5-6'])
 })
 
 test('picking the lead\'s own model keeps its effort', async ($, on) => {
@@ -253,12 +256,12 @@ test('picking the lead\'s own model keeps its effort', async ($, on) => {
   const sent = stepped(on)
 
   await $.prompt.submit({ text: '@ultron go', origin: { kind: 'composer' } })
-  await step($, 'claude-sonnet-5-5')
-  await step($, 'claude-opus-5-5')
+  await step($, 'claude-sonnet-5-6')
+  await step($, 'claude-opus-5-6')
 
   expect(sent).toEqual([
-    { model: 'claude-opus-5-5', effort: 'xhigh' },
-    { model: 'claude-opus-5-5', effort: 'xhigh' },
+    { model: 'claude-opus-5-6', effort: 'xhigh' },
+    { model: 'claude-opus-5-6', effort: 'xhigh' },
   ])
 })
 
@@ -272,7 +275,7 @@ test('the band says what really runs when a model stands', async ($, on) => {
   })
 
   await $.prompt.submit({ text: '@ultron go', origin: { kind: 'composer' } })
-  await step($, 'claude-sonnet-5-5')
+  await step($, 'claude-sonnet-5-6')
   await step($, 'claude-haiku-5-5')
 
   const ui = await $.ui.mount({ ...BAND, surface: 'terminal' })
@@ -285,30 +288,30 @@ test('the baseline is stored, so a restarted process keeps a model the person pi
   stepped(on)
 
   await $.prompt.submit({ text: '@ultron go', origin: { kind: 'composer' } })
-  await step($, 'claude-sonnet-5-5')
+  await step($, 'claude-sonnet-5-6')
 
-  expect(store.get('lead:session-1')).toEqual({ lead: 'ultron', baseline: 'claude-sonnet-5-5', picked: false })
+  expect(store.get('lead:session-1')).toEqual({ lead: 'ultron', baseline: 'claude-sonnet-5-6', picked: false })
 })
 
 test('a process that starts on another model is no pick, so the lead stays pinned', async ($, on) => {
-  world(on, { entries: { 'lead:session-1': { lead: 'ultron', baseline: 'claude-opus-5-5', picked: false } } })
+  world(on, { entries: { 'lead:session-1': { lead: 'ultron', baseline: 'claude-opus-5-6', picked: false } } })
   const sent = stepped(on)
 
-  await step($, 'claude-sonnet-5-5')
+  await step($, 'claude-sonnet-5-6')
 
-  expect(sent).toEqual([{ model: 'claude-opus-5-5', effort: 'xhigh' }])
+  expect(sent).toEqual([{ model: 'claude-opus-5-6', effort: 'xhigh' }])
 })
 
 test('a model picked before a restart stands, and going back to the first one pins again', async ($, on) => {
-  world(on, { entries: { 'lead:session-1': { lead: 'ultron', baseline: 'claude-opus-5-5', picked: true } } })
+  world(on, { entries: { 'lead:session-1': { lead: 'ultron', baseline: 'claude-opus-5-6', picked: true } } })
   const sent = stepped(on)
 
   await step($, 'claude-haiku-5-5')
-  await step($, 'claude-opus-5-5')
+  await step($, 'claude-opus-5-6')
 
   expect(sent).toEqual([
     { model: 'claude-haiku-5-5', effort: 'medium' },
-    { model: 'claude-opus-5-5', effort: 'xhigh' },
+    { model: 'claude-opus-5-6', effort: 'xhigh' },
   ])
 })
 
@@ -333,7 +336,7 @@ test('a prompt that was blocked moves nobody', async ($, on) => {
   await step($, 'claude-opus-4-8')
 
   expect(store.get('lead:session-1')).toMatchObject({ lead: 'ultron' })
-  expect(sent).toEqual([{ model: 'claude-opus-5-5', effort: 'xhigh' }])
+  expect(sent).toEqual([{ model: 'claude-opus-5-6', effort: 'xhigh' }])
 })
 
 test('naming the active lead again does not resend its contract', async ($, on) => {
@@ -385,15 +388,15 @@ test('a mention typed over a running turn selects only once its contract is deli
   const row = (text: string) => ({ door: 'hook-context', uuid: 'u', origin: { kind: 'hook' }, message: { type: 'attachment', role: 'user', content: [{ type: 'text', text }] } }) as never
 
   const queued = await $.prompt.submit({ text: '@edith next', origin: { kind: 'composer' }, turnId: 'running' })
-  await step($, 'claude-opus-5-5')
+  await step($, 'claude-opus-5-6')
   expect(store.get('lead:session-1')).toMatchObject({ lead: 'ultron' })
 
   await $.session.append(row('# Chat activation\n\n[leads:selected:edith]\nThe selected lead is Edith.'))
-  await step($, 'claude-opus-5-5')
+  await step($, 'claude-opus-5-6')
 
   expect('text' in queued && queued.context).toHaveLength(1)
   expect(store.get('lead:session-1')).toMatchObject({ lead: 'edith' })
-  expect(sent.map(s => s.model)).toEqual(['claude-opus-5-5', 'claude-haiku-5-5'])
+  expect(sent.map(s => s.model)).toEqual(['claude-opus-5-6', 'claude-haiku-5-5'])
 })
 
 test('a person\'s own agent or folder of a lead\'s bare name stays theirs', async ($, on) => {
@@ -428,6 +431,7 @@ test('the repeat of lead-off after a compaction is dropped, and other skills sta
 
   expect((await repeat('Skills earlier:\n\n### Skill: leads:lead-off\nStop following\n### Skill: other\nKeep me')).text).toBe('Skills earlier:\n\n### Skill: other\nKeep me')
   expect((await repeat('Skills earlier:\n\n### Skill: leads:lead-off\nStop following')).text).toBeNull()
+  expect((await repeat('Skills earlier:\n\n### Skill: leads:ultra\nTask: off\n### Skill: leads:ultron\nTask: go\n### Skill: leads:lead-off\nStop')).text).toBe('Skills earlier:\n\n### Skill: leads:ultron\nTask: go\n')
   expect((await repeat('Skills earlier:\n\n### Skill: other\nKeep me')).text).toBe('Skills earlier:\n\n### Skill: other\nKeep me')
 })
 
@@ -459,19 +463,19 @@ test('--agent makes a lead active', async ($, on) => {
   const { store } = world(on, { env: { CLAUDE_CODE_AGENT: 'jarvis' } })
   const sent = stepped(on)
 
-  await step($, 'claude-opus-5-5')
+  await step($, 'claude-opus-5-6')
 
-  expect(sent).toEqual([{ model: 'claude-sonnet-5-5', effort: 'xhigh' }])
+  expect(sent).toEqual([{ model: 'claude-sonnet-5-6', effort: 'xhigh' }])
   expect(store.get('lead:session-1')).toMatchObject({ native: 'jarvis' })
 })
 
 test('a resume that does not name the main agent keeps its lead', async ($, on) => {
-  world(on, { entries: { 'lead:session-1': { native: 'jarvis', baseline: 'claude-opus-5-5' } } })
+  world(on, { entries: { 'lead:session-1': { native: 'jarvis', baseline: 'claude-opus-5-6' } } })
   const sent = stepped(on)
 
-  await step($, 'claude-opus-5-5')
+  await step($, 'claude-opus-5-6')
 
-  expect(sent).toEqual([{ model: 'claude-sonnet-5-5', effort: 'xhigh' }])
+  expect(sent).toEqual([{ model: 'claude-sonnet-5-6', effort: 'xhigh' }])
 })
 
 test('the agent variable alone does not make a lead when a print run composes the default prompt', async ($, on) => {
@@ -495,7 +499,7 @@ test('a terminal composes under --agent too, and a context report composes under
   await $.prompt.compose({ ...COMPOSED, traits: ['lean', 'print', 'analysis'] })
   await step($, 'claude-haiku-5-5')
 
-  expect(sent).toEqual([{ model: 'claude-opus-5-5', effort: 'xhigh' }])
+  expect(sent).toEqual([{ model: 'claude-opus-5-6', effort: 'xhigh' }])
 })
 
 test('a person\'s own agent of a lead\'s name is left alone', async ($, on) => {
@@ -517,7 +521,7 @@ test('the agent setting makes a lead active, in either spelling', async ($, on) 
   on('settings.read', () => ({ value: { agent: 'leads:edith' } }))
   const sent = stepped(on)
 
-  await step($, 'claude-opus-5-5')
+  await step($, 'claude-opus-5-6')
 
   expect(sent).toEqual([{ model: 'claude-haiku-5-5', effort: 'max' }])
 })
@@ -526,9 +530,9 @@ test('the agent setting reaches new chats, not older ones', async ($, on) => {
   const { store } = world(on, { messages: [prompted('old question'), answered], settings: { agent: 'leads:edith' } })
   const sent = stepped(on)
 
-  await step($, 'claude-opus-5-5')
+  await step($, 'claude-opus-5-6')
 
-  expect(sent).toEqual([{ model: 'claude-opus-5-5', effort: 'medium' }])
+  expect(sent).toEqual([{ model: 'claude-opus-5-6', effort: 'medium' }])
   expect(store.has('lead:session-1')).toBe(false)
 })
 
@@ -545,25 +549,25 @@ test('a forked chat reads its lead back from its messages', async ($, on) => {
   world(on, { messages: [prompted('fix it'), selected('jarvis')] })
   const sent = stepped(on)
 
-  await step($, 'claude-opus-5-5')
+  await step($, 'claude-opus-5-6')
 
-  expect(sent).toEqual([{ model: 'claude-sonnet-5-5', effort: 'xhigh' }])
+  expect(sent).toEqual([{ model: 'claude-sonnet-5-6', effort: 'xhigh' }])
 })
 
 test('a forked chat honors a later lead-off', async ($, on) => {
   world(on, { messages: [selected('jarvis'), prompted('[leads:selected:off]\nThe user deactivated the lead for this chat.')] })
   const sent = stepped(on)
 
-  await step($, 'claude-opus-5-5')
+  await step($, 'claude-opus-5-6')
 
-  expect(sent).toEqual([{ model: 'claude-opus-5-5', effort: 'medium' }])
+  expect(sent).toEqual([{ model: 'claude-opus-5-6', effort: 'medium' }])
 })
 
 test('a selection outranks the compaction note, whichever reads first', async ($, on) => {
   world(on, { messages: [selected('edith'), kept('jarvis')] })
   const sent = stepped(on)
 
-  await step($, 'claude-opus-5-5')
+  await step($, 'claude-opus-5-6')
 
   expect(sent).toEqual([{ model: 'claude-haiku-5-5', effort: 'max' }])
 })
@@ -572,9 +576,9 @@ test('the compaction note alone keeps a fork on its lead', async ($, on) => {
   world(on, { messages: [kept('jarvis')] })
   const sent = stepped(on)
 
-  await step($, 'claude-opus-5-5')
+  await step($, 'claude-opus-5-6')
 
-  expect(sent).toEqual([{ model: 'claude-sonnet-5-5', effort: 'xhigh' }])
+  expect(sent).toEqual([{ model: 'claude-sonnet-5-6', effort: 'xhigh' }])
 })
 
 test('text that quotes a marker, in words or inside a line, selects nobody', async ($, on) => {
@@ -595,10 +599,10 @@ test('a broken store leaves a plain session plain and a lead on its lead', async
   health.isBroken = true
   expect((await $.tool.call(explore)).deny).toBeUndefined()
   await $.prompt.submit({ text: '@jarvis go', origin: { kind: 'composer' } })
-  await step($, 'claude-opus-5-5')
+  await step($, 'claude-opus-5-6')
 
   expect((await $.tool.call(explore)).deny).toMatch(/may delegate only/)
-  expect(sent).toEqual([{ model: 'claude-sonnet-5-5', effort: 'xhigh' }])
+  expect(sent).toEqual([{ model: 'claude-sonnet-5-6', effort: 'xhigh' }])
 })
 
 test('a selection holds when the store cannot be written, and off takes effect', async ($, on) => {
@@ -608,11 +612,11 @@ test('a selection holds when the store cannot be written, and off takes effect',
   await $.prompt.submit({ text: '@ultron go', origin: { kind: 'composer' } })
   health.isBroken = true
   await $.prompt.submit({ text: '@jarvis next', origin: { kind: 'composer' } })
-  await step($, 'claude-opus-5-5')
+  await step($, 'claude-opus-5-6')
   health.isBroken = false
-  await step($, 'claude-opus-5-5')
+  await step($, 'claude-opus-5-6')
 
-  expect(sent.map(s => s.model)).toEqual(['claude-sonnet-5-5', 'claude-sonnet-5-5'])
+  expect(sent.map(s => s.model)).toEqual(['claude-sonnet-5-6', 'claude-sonnet-5-6'])
 })
 
 test('with a broken store a resumed chat reads its lead from its messages', async ($, on) => {
@@ -620,9 +624,9 @@ test('with a broken store a resumed chat reads its lead from its messages', asyn
   const sent = stepped(on)
 
   health.isBroken = true
-  await step($, 'claude-opus-5-5')
+  await step($, 'claude-opus-5-6')
 
-  expect(sent).toEqual([{ model: 'claude-sonnet-5-5', effort: 'xhigh' }])
+  expect(sent).toEqual([{ model: 'claude-sonnet-5-6', effort: 'xhigh' }])
 })
 
 test('each lead reaches only its own workers, with no per-call overrides', async ($, on) => {
@@ -688,6 +692,285 @@ test('Ultron may run workflows, Jarvis and Edith may not, and a plain session ke
   expect((await $.tool.call(workflow)).deny).toBeUndefined()
 })
 
+const composer = { kind: 'composer' } as const
+const skill = (name: string, args = '') => ({ text: `/${name} ${args}`, command: { name: `leads:${name}`, args }, origin: composer }) as never
+const contextOf = (result: object) => ((result as { context?: string[] }).context ?? []).join('\n---\n')
+const ultraOn = prompted('<system-reminder>\nprompt.submit hook additional context: # Ultra mode\n\n[leads:selected:ultra]\n</system-reminder>')
+
+test('ultra is the first word said to a lead, and nothing else', () => {
+  expect(parseMention('@ultron /ultra fix it')).toMatchObject({ lead: { id: 'ultron' }, task: 'fix it', ultra: 'ultra' })
+  expect(parseMention('@leads:jarvis (agent)/ultra fix it')).toMatchObject({ lead: { id: 'jarvis' }, task: 'fix it', ultra: 'ultra' })
+  expect(parseMention('<ide_opened_file>a.ts</ide_opened_file>\n@edith\n/ULTRA fix it')).toMatchObject({ task: '<ide_opened_file>a.ts</ide_opened_file>\nfix it', ultra: 'ultra' })
+  expect(parseMention('@ultron /ultra off')).toMatchObject({ task: '', ultra: 'ultra-off' })
+  expect(parseUltra('/ultra off by one in the loop')).toEqual({ mode: 'ultra', task: 'off by one in the loop' })
+  for (const off of ['OFF', 'off.', '`off`', '"off."', ' off ! ']) {
+    expect(parseUltra(`/ultra ${off}`)?.mode).toBe('ultra-off')
+  }
+  expect(parseUltra('/ultra off\u3057\u3066')?.mode).toBe('ultra')
+  for (const text of ['@ultron why does /ultra fail?', '@ultron /ultra/x is a folder', '@ultron /ultrareview it', '@ultron fix it']) {
+    expect(parseMention(text)?.ultra).toBeUndefined()
+  }
+})
+
+test('ultra turns on by every route, for the lead it names or the active one', async ($, on) => {
+  const { store } = world(on)
+
+  const mention = await $.prompt.submit({ text: '@edith /ultra tidy', origin: composer })
+  expect('text' in mention && mention.text).toBe('tidy')
+  expect(contextOf(mention)).toMatch(/\[leads:selected:edith\][\s\S]*\ncontract of .*ultra-mode\.md\n\[leads:selected:ultra\]$/)
+  expect(store.get('lead:session-1')).toMatchObject({ lead: 'edith', ultra: true })
+
+  await $.prompt.submit(skill('ultra', 'off'))
+  expect(store.get('lead:session-1')).toMatchObject({ lead: 'edith', ultra: false })
+  await $.prompt.submit(skill('ultra', 'again'))
+  expect(store.get('lead:session-1')).toMatchObject({ lead: 'edith', ultra: true })
+  await $.prompt.submit(skill('lead-off'))
+  await $.prompt.submit(skill('ultron', '/ultra build it'))
+  expect(store.get('lead:session-1')).toMatchObject({ lead: 'ultron', ultra: true })
+  await $.prompt.submit(skill('lead-off'))
+  await $.prompt.submit(skill('ultra', '@jarvis build it'))
+  expect(store.get('lead:session-1')).toMatchObject({ lead: 'jarvis', ultra: true })
+  await $.prompt.submit(skill('ultra', '@jarvis off'))
+  expect(store.get('lead:session-1')).toMatchObject({ lead: 'jarvis', ultra: false })
+  await $.prompt.submit(skill('ultra', '@edith /ultra off'))
+  expect(store.get('lead:session-1')).toMatchObject({ lead: 'edith', ultra: false })
+})
+
+test('a selection folded into a tool result counts, and what a tool returned does not', async ($, on) => {
+  const messages: object[] = [selected('ultron')]
+  world(on, { messages, entries: { 'lead:session-1': { lead: 'jarvis' } } })
+  const result = (content: unknown) => ({ role: 'user', content: [{ type: 'tool_result', tool_use_id: 't', content }] })
+  const back = async () => contextOf(await $.prompt.submit({ text: '@ultron back', origin: composer }))
+
+  messages.push(result('file text\n[leads:selected:jarvis]\nmore'))
+  expect(await back()).toBe('')
+  const row = 'done\n\n<system-reminder>\nprompt.submit hook additional context: # Chat activation\n\n[leads:selected:jarvis]\nThe selected lead is Jarvis.\n</system-reminder>'
+  messages.push(result(row))
+  expect(await back()).toMatch(/\[leads:selected:ultron\]/)
+  messages.push(selected('ultron'), result([{ type: 'text', text: row }]))
+  expect(await back()).toMatch(/\[leads:selected:ultron\]/)
+})
+
+test('rules that a rewind brought back are ended with the next prompt', async ($, on) => {
+  world(on, { messages: [selected('ultron'), ultraOn], entries: { 'lead:session-1': { lead: 'ultron', ultra: false } } })
+
+  expect(contextOf(await $.prompt.submit({ text: 'go on', origin: composer }))).toMatch(/\[leads:selected:ultra-off\]$/)
+  expect(contextOf(await $.prompt.submit({ text: '@ultron go on', origin: composer }))).toMatch(/\[leads:selected:ultra-off\]$/)
+})
+
+test('ultra off is taken where the rules are in the chat, also with no lead', async ($, on) => {
+  const { store } = world(on, { messages: [ultraOn] })
+
+  expect(contextOf(await $.prompt.submit(skill('ultra', 'off')))).toMatch(/\[leads:selected:ultra-off\]$/)
+  expect(store.get('lead:session-1')).toMatchObject({ ultra: false })
+})
+
+test('ultra typed over a running turn still selects its lead again', async ($, on) => {
+  world(on, { messages: [selected('ultron')], entries: { 'lead:session-1': { lead: 'ultron' } } })
+  const sent = stepped(on)
+
+  await step($, 'claude-opus-5-6')
+  await step($, 'claude-haiku-5-5')
+  await $.prompt.submit({ text: '@ultron /ultra go on', origin: composer, turnId: 'running' })
+  await step($, 'claude-haiku-5-5')
+
+  expect(sent.map(s => s.model)).toEqual(['claude-opus-5-6', 'claude-haiku-5-5', 'claude-opus-5-6'])
+})
+
+const limitsSet = (on: On) => {
+  const set: string[] = []
+  on('env.set', (_, e) => {
+    const { name, value } = e as unknown as { name: string; value: string }
+    set.push(`${name}=${value}`)
+
+    return { value: undefined } as never
+  })
+
+  return set
+}
+
+const delegate = ($: Parameters<Parameters<typeof test>[1]>[0]) =>
+  $.tool.call({ tool: 'Agent', prompt: 'go', description: 't', subagent_type: 'leads:haiku-worker' } as never)
+
+test('a lead lifts the engine\'s limit on running agents', async ($, on) => {
+  world(on)
+  const set = limitsSet(on)
+
+  await delegate($)
+  expect(set).toEqual([])
+  await $.prompt.submit({ text: '@edith go', origin: composer })
+  await delegate($)
+  expect(set).toEqual(['CLAUDE_CODE_MAX_CONCURRENT_SUBAGENTS=100000'])
+})
+
+test('a limit on running agents that the person set stands', async ($, on) => {
+  world(on, { env: { CLAUDE_CODE_MAX_CONCURRENT_SUBAGENTS: '10' } })
+  const set = limitsSet(on)
+
+  await $.prompt.submit({ text: '@edith /ultra go', origin: composer })
+  await delegate($)
+  expect(set).toEqual([])
+})
+
+test('ultra without a lead is refused with the way to start one', async ($, on) => {
+  const { store } = world(on)
+
+  expect((await $.prompt.submit(skill('ultra', 'fix it'))).drop).toMatch(/\/ultron \/ultra <task>/)
+  expect((await $.prompt.submit(skill('ultra', 'off'))).drop).toMatch(/already off/)
+  expect(store.has('lead:session-1')).toBe(false)
+})
+
+test('ultra outlives a change of lead, and lead-off ends it', async ($, on) => {
+  const { store } = world(on)
+
+  await $.prompt.submit({ text: '@ultron /ultra go', origin: composer })
+  const moved = await $.prompt.submit({ text: '@jarvis next', origin: composer })
+  expect(contextOf(moved)).toMatch(/\[leads:selected:jarvis\][\s\S]*\[leads:selected:ultra\]/)
+  expect(store.get('lead:session-1')).toMatchObject({ lead: 'jarvis', ultra: true })
+
+  await $.prompt.submit(skill('lead-off'))
+  expect(contextOf(await $.prompt.submit({ text: '@jarvis plain again', origin: composer }))).not.toMatch(/ultra/)
+})
+
+test('ultra sends its rules once, and says when they end', async ($, on) => {
+  world(on, { messages: [selected('ultron'), ultraOn], entries: { 'lead:session-1': { lead: 'ultron', ultra: true } } })
+
+  expect(contextOf(await $.prompt.submit(skill('ultra', 'more')))).toBe('')
+  expect(contextOf(await $.prompt.submit(skill('ultra', 'off')))).toMatch(/^The person turned ultra mode off[^\n]*\n\[leads:selected:ultra-off\]$/)
+})
+
+test('ultra leaves a model the person picked, and reaches a session\'s own lead', async ($, on) => {
+  const { store } = world(on, { env: { CLAUDE_CODE_AGENT: 'leads:ultron' } })
+  const sent = stepped(on)
+
+  await step($, 'claude-opus-5-6')
+  await step($, 'claude-haiku-5-5')
+  const asked = await $.prompt.submit(skill('ultra', 'go'))
+  await step($, 'claude-haiku-5-5')
+
+  expect(contextOf(asked)).not.toMatch(/selected:ultron/)
+  expect(store.get('lead:session-1')).toMatchObject({ native: 'ultron', ultra: true, picked: true })
+  expect(sent.at(-1)).toEqual({ model: 'claude-haiku-5-5', effort: 'medium' })
+})
+
+test('ultra typed over a running turn waits for its rules, and a blocked prompt changes nothing', async ($, on) => {
+  const { store } = world(on, { entries: { 'lead:session-1': { lead: 'ultron' } }, messages: [selected('ultron')], isBlocked: text => text.includes('secret') })
+  on('session.append', (_, e, next) => next(e))
+
+  await $.prompt.submit({ text: '@ultron /ultra secret', origin: composer })
+  expect(store.get('lead:session-1')).not.toMatchObject({ ultra: true })
+
+  await $.prompt.submit({ text: '@ultron /ultra next', origin: composer, turnId: 'running' })
+  expect(store.get('lead:session-1')).not.toMatchObject({ ultra: true })
+  await $.session.append({ door: 'hook-context', uuid: 'u', origin: { kind: 'hook' }, message: { type: 'attachment', role: 'user', content: [{ type: 'text', text: '# Ultra mode\n\n[leads:selected:ultra]' }] } } as never)
+  expect(store.get('lead:session-1')).toMatchObject({ lead: 'ultron', ultra: true })
+})
+
+test('a fork reads ultra back from its messages, up to the word that ended it', async ($, on) => {
+  const messages: object[] = [selected('jarvis'), ultraOn]
+  const { store } = world(on, { messages })
+  stepped(on)
+  await step($, 'claude-opus-5-6')
+  expect(store.get('lead:session-1')).toMatchObject({ lead: 'jarvis', ultra: true })
+})
+
+test('a fork made after ultra ended stays without it', async ($, on) => {
+  const { store } = world(on, { messages: [prompted('# Ultra mode\n\n[leads:kept:ultra]'), selected('ultron'), ultraOn, prompted('[leads:selected:off]\nLead off.'), selected('jarvis')] })
+  stepped(on)
+  await step($, 'claude-opus-5-6')
+  expect(store.get('lead:session-1')).toMatchObject({ lead: 'jarvis', ultra: false })
+})
+
+test('compaction puts ultra back, also under a session\'s own lead', async ($, on) => {
+  world(on, { entries: { 'lead:session-1': { native: 'ultron', ultra: true } } })
+  const summary = { role: 'user', text: 'summary', toolUses: [] }
+  on('session.compact', () => ({ messages: [summary] }) as never)
+
+  const { messages } = (await $.session.compact({ trigger: 'manual', messages: [summary] } as never)) as { messages: { text: string }[] }
+
+  expect(messages).toHaveLength(2)
+  expect(messages[1]?.text).toMatch(/\[leads:kept:ultra\]/)
+  expect(messages[1]?.text).not.toMatch(/kept:ultron/)
+})
+
+test('ultra gives every lead workflows, on its own workers only', async ($, on) => {
+  world(on)
+  on('agent.spawn', () => ({ model: 'x', agentId: 'a' }) as never)
+  const workflow = { tool: 'Workflow', script: 'x' } as never
+  const spawn = (subagentType: string, runId: string, more: object = {}) =>
+    $.agent.spawn({ tool_use_id: 't', prompt: 'go', description: 't', subagentType, parentModel: 'm', background: true, fork: false, workflow: { runId, agentIndex: 1 }, ...more } as never)
+
+  await $.prompt.submit({ text: '@ultron /ultra go', origin: composer })
+  expect((await spawn('workflow-subagent', 'wf_ultron')).deny).toBeUndefined()
+
+  await $.prompt.submit({ text: '@jarvis go', origin: composer })
+  expect((await $.tool.call(workflow)).deny).toBeUndefined()
+  expect((await spawn('leads:sonnet-worker', 'wf_jarvis')).deny).toBeUndefined()
+  expect((await spawn('leads:opus-reviewer', 'wf_jarvis')).deny).toMatch(/Under Jarvis every agent\(\) call needs an agentType/)
+  expect((await spawn('workflow-subagent', 'wf_jarvis')).deny).toMatch(/needs an agentType/)
+  expect((await spawn('leads:haiku-worker', 'wf_jarvis', { model: 'opus' })).deny).toMatch(/owns/)
+
+  // A run keeps the tier it started on, whichever lead comes next.
+  expect((await spawn('leads:opus-reviewer', 'wf_ultron')).deny).toBeUndefined()
+  await $.prompt.submit({ text: '@edith go', origin: composer })
+  expect((await $.tool.call(workflow)).deny).toBeUndefined()
+  expect((await spawn('leads:sonnet-worker', 'wf_edith')).deny).toMatch(/Under Edith/)
+  await $.prompt.submit(skill('ultra', 'off'))
+  expect((await $.tool.call(workflow)).deny).toMatch(/not workflows/)
+})
+
+test('a workflow keeps its lead\'s workers and effort until it reports, and a resumed one changes hands', async ($, on) => {
+  const engine = { isBusy: false }
+  world(on, { refusal: () => (engine.isBusy ? 'still running' : undefined) })
+  on('agent.offer', () => ({ isOffered: true }))
+  on('agent.spawn', (_, e) => ({ model: 'x', agentId: `agent-${e.subagentType}` }) as never)
+  const sent = stepped(on)
+  const spawn = (subagentType: string) =>
+    $.agent.spawn({ tool_use_id: 't', prompt: 'go', description: 't', subagentType, parentModel: 'm', background: true, fork: false, workflow: { runId: 'wf_1-a', agentIndex: 1 } } as never)
+  const isOffered = async (agent: string) =>
+    (await $.agent.offer({ agent, description: 'd', source: 'plugin', provider: {} } as never)).isOffered
+  const resume = () => $.tool.call({ tool: 'Workflow', script: 'x', resumeFromRunId: 'wf_1-a' } as never)
+
+  await $.prompt.submit({ text: '@jarvis /ultra go', origin: composer })
+  await spawn('leads:sonnet-worker')
+  await step($, 'claude-sonnet-5-6', 'agent-leads:sonnet-worker')
+  expect(sent.at(-1)).toEqual({ model: 'claude-sonnet-5-6', effort: 'xhigh' })
+
+  await $.prompt.submit(skill('lead-off'))
+  expect([await isOffered('leads:sonnet-worker'), await isOffered('leads:opus-reviewer')]).toEqual([true, false])
+
+  await $.prompt.submit({ text: '@edith /ultra go', origin: composer })
+  engine.isBusy = true
+  await resume()
+  expect((await spawn('leads:sonnet-worker')).deny).toBeUndefined()
+  engine.isBusy = false
+  await resume()
+  expect((await spawn('leads:sonnet-worker')).deny).toMatch(/Under Edith/)
+
+  await $.prompt.submit(skill('lead-off'))
+  expect(await isOffered('leads:haiku-worker')).toBe(true)
+  await $.prompt.submit({ text: '<task-notification>\nlogs: C:\\x\\wf_1-a/journal.jsonl\n</task-notification>', origin: { kind: 'task-notification' } as never })
+  expect(await isOffered('leads:haiku-worker')).toBe(false)
+})
+
+test('the band says when ultra is on', async ($, on) => {
+  world(on)
+  stepped(on)
+  on('ui.render', (_, e) => {
+    const { Text } = _.ui.resolve(e)
+
+    return <Text>engine</Text>
+  })
+
+  await $.prompt.submit({ text: '@jarvis /ultra go', origin: composer })
+  const ui = await $.ui.mount({ ...BAND, surface: 'vscode' })
+  expect((await ui.find({ type: 'Text' }))?.text).toBe('Jarvis · Sonnet 5.6 · xhigh · ultra')
+  await step($, 'claude-opus-5-6')
+  expect((await ui.find({ type: 'Text' }))?.text).toBe('Jarvis · Sonnet 5.6 · xhigh · ultra')
+  await $.prompt.submit(skill('ultra', 'off'))
+  expect((await ui.find({ type: 'Text' }))?.text).toBe('Jarvis · Sonnet 5.6 · xhigh')
+})
+
 test('with no lead, delegation passes through', async ($, on) => {
   world(on)
 
@@ -700,15 +983,15 @@ test('a commit credits the model that ran it', async ($, on) => {
   world(on)
   stepped(on)
   on('attribution.text', (_, e) => ({ text: e.text }))
-  const trailer = { kind: 'commit', text: 'Co-Authored-By: Claude Opus 5.5 (1M context) <noreply@anthropic.com>' } as const
+  const trailer = { kind: 'commit', text: 'Co-Authored-By: Claude Opus 5.6 (1M context) <noreply@anthropic.com>' } as const
 
   expect((await $.attribution.text(trailer)).text).toBe(trailer.text)
 
   await $.prompt.submit({ text: '@edith go', origin: { kind: 'composer' } })
-  await step($, 'claude-opus-5-5')
+  await step($, 'claude-opus-5-6')
   expect((await $.attribution.text(trailer)).text).toBe('Co-Authored-By: Claude Haiku 5.5 <noreply@anthropic.com>')
 
-  await step($, 'claude-sonnet-5-5')
+  await step($, 'claude-sonnet-5-6')
   expect((await $.attribution.text(trailer)).text).toBe(trailer.text)
 })
 
@@ -724,7 +1007,7 @@ test('the band names the active lead on every surface and keeps what is drawn be
 
   for (const surface of ['terminal', 'desktop', 'vscode', 'mobile'] as const) {
     const ui = await $.ui.mount({ ...BAND, surface })
-    expect((await ui.find({ type: 'Text' }))?.text).toBe('Jarvis · Sonnet 5.5 · xhigh')
+    expect((await ui.find({ type: 'Text' }))?.text).toBe('Jarvis · Sonnet 5.6 · xhigh')
     expect(await ui.find({ text: 'engine' })).toBeTruthy()
     await ui.unmount()
   }

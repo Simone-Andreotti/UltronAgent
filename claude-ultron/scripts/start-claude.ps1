@@ -10,15 +10,15 @@ $ErrorActionPreference = "Stop"
 
 $leadDefinitions = @{
     edith = @{ Model = "claude-haiku-5-5"; Effort = "max"; Greeting = "Edith at your service." }
-    jarvis = @{ Model = "claude-sonnet-5-5"; Effort = "xhigh"; Greeting = "Jarvis at your service." }
-    ultron = @{ Model = "claude-opus-5-5"; Effort = "xhigh"; Greeting = "Lowly human, let Ultron manage the rest." }
+    jarvis = @{ Model = "claude-sonnet-5-6"; Effort = "xhigh"; Greeting = "Jarvis at your service." }
+    ultron = @{ Model = "claude-opus-5-6"; Effort = "xhigh"; Greeting = "Lowly human, let Ultron manage the rest." }
 }
 
 if (-not $Agent) {
     Write-Host "Choose a Claude lead:"
     Write-Host "  1. Edith - simpler implementation and maintenance (Haiku 5.5)"
-    Write-Host "  2. Jarvis - medium-complexity implementation and integration (Sonnet 5.5)"
-    Write-Host "  3. Ultron - complex and architectural work (Opus 5.5)"
+    Write-Host "  2. Jarvis - medium-complexity implementation and integration (Sonnet 5.6)"
+    Write-Host "  3. Ultron - complex and architectural work (Opus 5.6)"
     $choice = Read-Host "Lead"
     $Agent = switch ($choice) {
         "1" { "edith"; break }

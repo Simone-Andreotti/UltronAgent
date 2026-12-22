@@ -2,19 +2,22 @@ import { atom, read, update } from 'claude-code'
 import type { ApiMessage, EngineInterface, Register, TurnStepChunk } from 'claude-code'
 
 import type { RunningLead } from '../types'
-import { isLeadId, LEADS, leadFromAgentName, namesLead, parseMention, WORKER_EFFORT } from './leads'
-import type { Lead, LeadId } from './leads'
+import { isLeadId, LEADS, leadFromAgentName, namesLead, parseMention, parseUltra, WORKER_EFFORT } from './leads'
+import type { Lead, LeadId, UltraMode } from './leads'
 
 const OFF = 'off'
 const MAX_REMEMBERED_SESSIONS = 200
 const STALL_MINUTES = 5
 const PERSON_ORIGINS: readonly string[] = ['composer', 'bridge', 'sdk']
 
-// What a chat's own messages say about its lead, on a line of their own:
-// `activationText` and the lead-off skill write a selection, and compaction leaves
-// a note of what it removed. No sentence would do, since a prompt or an attached
-// file can quote one.
-const MARKER = /^\[leads:(selected|kept):(ultron|jarvis|edith|off)\]$/gm
+// What a chat's own messages say about its lead and ultra mode, on a line of their
+// own: `activationText`, `ultraText` and the lead-off skill write a selection, and
+// compaction leaves a note of what it removed. No sentence would do, since a prompt
+// or an attached file can quote one.
+const MARKER = /^\[leads:(selected|kept):(ultron|jarvis|edith|off|ultra|ultra-off)\]$/gm
+
+// The engine writes its own words before a hook's first line, so a marker is never on it.
+const ULTRA_OFF = 'The person turned ultra mode off. Its rules no longer apply, wherever this conversation states them, and the lead\'s contract alone holds again. Let children that already run finish. With no task pending, reply only `Ultra mode off.`\n[leads:selected:ultra-off]'
 
 // What the engine's summary must carry, since it is all a lead continues from.
 const SUMMARY_KEEPS = "Keep the active plan file's path and milestone, every child still running, every child branch not yet merged, and every claim not yet verified."
@@ -28,6 +31,8 @@ type Selection = {
   lead?: LeadId | typeof OFF
   // The session's main agent, since a resume does not name it again.
   native?: LeadId
+  // Whether the person turned ultra mode on; it stays through a change of lead.
+  ultra?: boolean
   // The model this process started the lead on. While it stands the lead's model
   // is pinned; when it moves, the person chose another model or a safety fallback
   // swapped it, and both are left to stand.
@@ -39,17 +44,33 @@ type Selection = {
 
 const selectionKey = async ($: EngineInterface) => `lead:${await $.session.id()}`
 
-const markerIn = (messages: readonly ApiMessage[]) => {
+// A prompt delivered into a running turn is folded into the tool result before it,
+// where only the engine's own wrapping tells it from text that a tool returned.
+const FOLDED = /^<system-reminder>\nprompt\.submit hook additional context: [\s\S]*?^<\/system-reminder>/gm
+
+const foldedIn = (content: unknown): string[] =>
+  Array.isArray(content)
+    ? content.flatMap(part => foldedIn((part as { text?: unknown }).text))
+    : typeof content === 'string' ? content.match(FOLDED) ?? [] : []
+
+const saidIn = (messages: readonly ApiMessage[]): Pick<Selection, 'lead' | 'ultra'> => {
   // Prompt text only: a file or a tool result quoting these words selects nobody.
   const prompts = messages
     .filter(({ role }) => role === 'user')
-    .flatMap(({ content }) => content.flatMap(block => (block.type === 'text' ? [block.text] : [])))
+    .flatMap(({ content }) => content.flatMap(block =>
+      block.type === 'text' ? [block.text] : block.type === 'tool_result' ? foldedIn((block as { content?: unknown }).content) : []))
   const found = [...prompts.join('\n').matchAll(MARKER)]
   // Compaction removes every older selection, and the engine can lift a newer one
   // above its note, so any selection still there outranks the note.
-  const last = found.filter(([, kind]) => kind === 'selected').at(-1) ?? found.at(-1)
+  const ranked = ['kept', 'selected'].flatMap(rank => found.filter(([, kind]) => kind === rank))
+  const said: Pick<Selection, 'lead' | 'ultra'> = {}
+  for (const [, , value] of ranked) {
+    if (value === 'ultra' || value === 'ultra-off') said.ultra = value === 'ultra'
+    else said.lead = value as LeadId | typeof OFF
+    if (value === OFF) said.ultra = false
+  }
 
-  return last?.[2] as LeadId | typeof OFF | undefined
+  return said
 }
 
 // A forked chat has a new id and the old chat's messages, so it reads its lead
@@ -62,11 +83,11 @@ const recoverSelection = async ($: EngineInterface, key: string): Promise<Select
   if (messages.length === 0) return undefined
 
   checkedSessions.add(key)
-  const lead = markerIn(messages)
-  if (!lead) return undefined
-  await $.store.set(key, { lead })
+  const said = saidIn(messages)
+  if (!said.lead && !said.ultra) return undefined
+  await $.store.set(key, said)
 
-  return { lead }
+  return said
 }
 
 // Sessions share the store's file, which can be locked for a moment or corrupt, and
@@ -85,9 +106,9 @@ const readSelection = async ($: EngineInterface): Promise<Selection | undefined>
 
     return selection
   } catch {
-    const lead = markerIn(await $.session.messages({ as: 'api' }))
+    const said = saidIn(await $.session.messages({ as: 'api' }))
 
-    return lead ? { lead } : undefined
+    return said.lead || said.ultra ? said : undefined
   }
 }
 
@@ -152,6 +173,9 @@ const contractOf = async ($: EngineInterface, lead: Lead) => {
   return String(file).replace(/^---[\s\S]*?\n---\s*/, '')
 }
 
+const ultraText = async ($: EngineInterface, kind: 'selected' | 'kept' = 'selected') =>
+  `${await $.fs.read(`${$.plugin.root}/references/ultra-mode.md`)}\n[leads:${kind}:ultra]`
+
 const activationText = async ($: EngineInterface, lead: Lead, kind: 'selected' | 'kept' = 'selected') =>
   [
     String(await $.fs.read(`${$.plugin.root}/references/chat-activation.md`)),
@@ -162,13 +186,13 @@ const activationText = async ($: EngineInterface, lead: Lead, kind: 'selected' |
 // The newest selection in the chat decides what the model last read, even in a
 // session started on this lead; failing that, its system prompt holds the contract.
 const contractInChat = async ($: EngineInterface, selection: Selection | undefined, lead: Lead) => {
-  const said = markerIn(await $.session.messages({ as: 'api' }))
+  const said = saidIn(await $.session.messages({ as: 'api' })).lead
   if (said) return said === lead.id
 
   return selection?.native === lead.id || ((await isFresh($)) && (await nativeLead($))?.id === lead.id)
 }
 
-const describe = (lead: RunningLead) => [lead.label, lead.model, lead.effort].filter(Boolean).join(' · ')
+const describe = (lead: RunningLead) => [lead.label, lead.model, lead.effort, lead.isUltra && 'ultra'].filter(Boolean).join(' · ')
 
 const showRunning = async ($: EngineInterface, next: RunningLead | null) => {
   await update($, running, () => next)
@@ -181,10 +205,11 @@ const showRunning = async ($: EngineInterface, next: RunningLead | null) => {
 let bandDraws = 0
 let isStatusPinned = false
 
-const labelled = (lead: Lead, model = lead.modelLabel, effort: RunningLead['effort'] = lead.effort): RunningLead => ({
+const labelled = (lead: Lead, isUltra = false, model = lead.modelLabel, effort: RunningLead['effort'] = lead.effort): RunningLead => ({
   label: lead.label,
   model,
   effort,
+  isUltra,
 })
 
 // The lead an agent started under, once a selection has moved on from it. A person
@@ -200,8 +225,32 @@ const select = async ($: EngineInterface, value: LeadId | typeof OFF, previous: 
     if (!startedUnder.has(id)) startedUnder.set(id, before)
   }
   baselineHere.delete(await selectionKey($))
-  await writeSelection($, { lead: value, native: previous?.native ?? (await nativeLead($))?.id })
-  await showRunning($, value === OFF ? null : labelled(LEADS[value]))
+  const ultra = value === OFF ? undefined : previous?.ultra
+  await writeSelection($, { lead: value, native: previous?.native ?? (await nativeLead($))?.id, ultra })
+  await showRunning($, value === OFF ? null : labelled(LEADS[value], ultra))
+}
+
+const setUltra = async ($: EngineInterface, ultra: boolean) => {
+  await writeSelection($, { ...(await readSelection($)), ultra })
+  await update($, running, shown => shown && { ...shown, isUltra: ultra })
+}
+
+// The lead a workflow run started under. Its agents are on no list, and a run goes on
+// after the person moves to another lead.
+const runLeads = new Map<string, Lead | undefined>()
+// A script can pass `effort` where `agent.spawn` does not show it, so a worker's own is
+// put back on its requests.
+const runEfforts = new Map<string, Lead['effort']>()
+
+// Claude Code refuses direct agents past 64 at once, and tells the model not to retry.
+// A limit the person set is theirs to keep.
+const liftAgentLimit = async ($: EngineInterface) => {
+  try {
+    if (await $.env.get('CLAUDE_CODE_MAX_CONCURRENT_SUBAGENTS')) return
+    await $.env.set('CLAUDE_CODE_MAX_CONCURRENT_SUBAGENTS', '100000')
+  } catch {
+    // The host's own limit stands, and ultra mode's rules say what to do at it.
+  }
 }
 
 // A lead waits on a notification, so a child whose model request never answers
@@ -228,8 +277,9 @@ let isModelPinned = true
 
 export const register: Register = on => {
   on('session.start', async ($, e, next) => {
-    const lead = await activeLead($)
-    await showRunning($, lead ? labelled(lead) : null)
+    const selection = await readSelection($)
+    const lead = await leadOf($, selection)
+    await showRunning($, lead ? labelled(lead, selection?.ultra) : null)
 
     return next(e)
   })
@@ -244,42 +294,74 @@ export const register: Register = on => {
   on('prompt.submit', async ($, e, next) => {
     const isOff = e.command?.name === 'leads:lead-off'
     const commanded = e.command?.name.startsWith('leads:') ? leadFromAgentName(e.command.name) : undefined
+    const isUltraCommand = e.command?.name === 'leads:ultra'
     // A worker's notification or another session's message never selects a lead.
     const isPerson = !e.command && PERSON_ORIGINS.includes(e.origin.kind)
-    const parsed = isPerson ? parseMention(e.text) : undefined
+    // `/ultra @jarvis fix it` names a lead as well as `@jarvis /ultra fix it` does.
+    const parsed = isPerson ? parseMention(e.text) : isUltraCommand ? parseMention(e.command?.args ?? '') : undefined
     // A person's own agent or folder of a lead's bare name stays theirs; `@leads:jarvis` still selects.
     const isTheirs = parsed && !parsed.isScoped && ((await hasOwnAgent($, parsed.lead.id)) || (await $.fs.exists(parsed.lead.id)))
     const mention = isTheirs ? undefined : parsed
-    const lead = commanded ?? mention?.lead
-    if (!lead && !isOff) {
+    const named = commanded ?? mention?.lead
+    const asked: UltraMode | undefined = isUltraCommand
+      ? mention?.ultra ?? parseUltra(`/ultra ${mention ? mention.task : e.command?.args ?? ''}`)?.mode
+      : commanded
+        ? parseUltra(e.command?.args ?? '')?.mode
+        : mention?.ultra
+    const previous = await readSelection($)
+    const chat = previous || asked ? saidIn(await $.session.messages({ as: 'api' })) : {}
+    if (e.origin.kind === 'task-notification') {
+      for (const [, runId] of e.text.matchAll(/(wf_[\w-]+)[\\/]journal\.jsonl/g)) runLeads.delete(runId as string)
+    }
+    if (!named && !isOff && !asked) {
       if (isPerson && !parsed && namesLead(e.text)) $.ui.toast('A lead is selected only at the start of a line, so this message stays with the current one.')
 
       // `--resume <plain> --agent <lead>`: the engine does not bring the agent's prompt to an older chat.
-      const flagged = (await readSelection($)) ? undefined : await nativeLead($)
+      const flagged = previous?.lead || previous?.native ? undefined : await nativeLead($)
+      const missing = [
+        ...(flagged && !(await isFresh($)) ? [await activationText($, flagged)] : []),
+        // A rewind can bring back the rules of a mode that has ended.
+        ...(isPerson && previous && !previous.ultra && chat.ultra ? [ULTRA_OFF] : []),
+      ]
 
-      return flagged && !(await isFresh($))
-        ? next({ ...e, context: [...(e.context ?? []), await activationText($, flagged)] })
-        : next(e)
+      return next(missing.length ? { ...e, context: [...(e.context ?? []), ...missing] } : e)
     }
 
-    const previous = await readSelection($)
+    const lead = named ?? (isOff ? undefined : await leadOf($, previous))
+    if (asked && !lead && !(asked === 'ultra-off' && chat.ultra)) {
+      return {
+        drop: asked === 'ultra'
+          ? 'Ultra mode needs a lead. Name one with it: /ultron /ultra <task>, /jarvis /ultra <task>, or /edith /ultra <task>.'
+          : 'Ultra mode is already off, since no lead is active.',
+      }
+    }
+
     const hasContract = !lead || (await contractInChat($, previous, lead))
+    const isUltra = !isOff && (asked ? asked === 'ultra' : Boolean(previous?.ultra))
+    // Its rules follow every contract sent, so that they are read as the later word.
+    const added = [
+      ...(lead && !hasContract ? [await activationText($, lead)] : []),
+      ...(isUltra && !(hasContract && chat.ultra) ? [await ultraText($)] : []),
+      ...(asked === 'ultra-off' || (!isOff && !isUltra && chat.ultra) ? [ULTRA_OFF] : []),
+    ]
     const selected = {
       ...e,
-      ...(mention ? { text: mention.task || '(lead selected, no task yet)' } : {}),
-      ...(hasContract ? {} : { context: [...(e.context ?? []), await activationText($, lead)] }),
+      ...(mention && isPerson ? { text: mention.task || (asked ? `(${asked === 'ultra' ? 'ultra mode on' : 'ultra mode off'}, no task yet)` : '(lead selected, no task yet)') } : {}),
+      ...(added.length ? { context: [...(e.context ?? []), ...added] } : {}),
     }
     // Typed over a running turn it fires at Enter and can still be taken back, and
     // that turn's steps are not its own. The selection waits for the row that
-    // delivers its contract.
-    if (mention && e.turnId && !hasContract) return next(selected)
+    // delivers its contract, and ultra mode for the row that delivers its rules.
+    const isLater = Boolean(mention && e.turnId && added.length)
+    if (isLater && !hasContract) return next(selected)
 
-    await select($, lead?.id ?? OFF, previous)
+    if (named || isOff) await select($, named?.id ?? OFF, previous)
+    if (asked && !isLater) await setUltra($, isUltra)
     const result = await next(selected)
     if (result.drop !== undefined) {
       await writeSelection($, previous ?? {})
       const restored = await leadOf($, previous)
-      await showRunning($, restored ? labelled(restored) : null)
+      await showRunning($, restored ? labelled(restored, previous?.ultra) : null)
     }
 
     return result
@@ -289,31 +371,29 @@ export const register: Register = on => {
   // is for when this runtime is not loaded: it would cost a request and, in a
   // default permission mode, two prompts, and the engine repeats whatever a skill's
   // text holds after every compaction.
-  on('skill.prompt', { skill: ['leads:ultron', 'leads:jarvis', 'leads:edith'] }, async (_, e, next) => {
+  on('skill.prompt', { skill: ['leads:ultron', 'leads:jarvis', 'leads:edith', 'leads:ultra'] }, async (_, e, next) => {
     const { text } = await next(e)
 
     return { text: text.slice(text.indexOf('Task:')) }
   })
 
   on('session.append', { door: 'hook-context' }, async ($, e, next) => {
-    const value = e.agentId === undefined ? markerIn([{ role: 'user', content: e.message.content ?? [] } as ApiMessage]) : undefined
-    if (value) {
-      const previous = await readSelection($)
-      if (previous?.lead !== value) await select($, value, previous)
-    }
+    const said = e.agentId === undefined ? saidIn([{ role: 'user', content: e.message.content ?? [] } as ApiMessage]) : {}
+    const previous = said.lead || said.ultra !== undefined ? await readSelection($) : undefined
+    if (said.lead && previous?.lead !== said.lead) await select($, said.lead, previous)
+    if (said.ultra !== undefined && Boolean(previous?.ultra) !== said.ultra) await setUltra($, said.ultra)
 
     return next(e)
   })
 
-  // The engine repeats every invoked skill after a compaction, and lead-off's order
-  // to stop was for one moment.
+  // The engine repeats every invoked skill after a compaction. Lead-off's order to
+  // stop was for one moment, and the compaction note says whether ultra mode is on.
   on('prompt.attachment', { type: 'invoked_skills' }, async (_, e, next) => {
     const { text } = await next(e)
-    if (!text?.includes('### Skill: leads:lead-off')) return { text }
+    const kept = text?.replace(/### Skill: leads:(?:lead-off|ultra)\b[\s\S]*?(?=### Skill: |$)/g, '')
+    if (kept === text) return { text }
 
-    const kept = text.replace(/### Skill: leads:lead-off[\s\S]*?(?=### Skill: |$)/, '')
-
-    return { text: kept.includes('### Skill: ') ? kept : null }
+    return { text: kept?.includes('### Skill: ') ? kept : null }
   })
 
   // The engine's plan mode orders the agents a lead refuses.
@@ -349,6 +429,9 @@ export const register: Register = on => {
     // runs on the lead that started it, an agent from before any lead keeps what
     // it has, and the engine's own forks are not listed.
     if (e.agentId !== undefined) {
+      const fixed = runEfforts.get(e.agentId)
+      if (fixed) return yield* next({ ...e, effort: fixed })
+
       const owner = startedUnder.has(e.agentId) ? startedUnder.get(e.agentId) : lead
       const agent = owner && (await $.agent.list()).find(({ id }) => id === e.agentId)
       if (!owner || !agent) return yield* next(e)
@@ -372,7 +455,7 @@ export const register: Register = on => {
     if (isFirstHere || Boolean(selection?.picked) === isModelPinned) {
       await writeSelection($, { ...selection, baseline, picked: !isModelPinned, ...(selection?.lead ? {} : { native: lead.id }) })
     }
-    const shown = isModelPinned ? labelled(lead) : labelled(lead, e.model, e.effort)
+    const shown = isModelPinned ? labelled(lead, selection?.ultra) : labelled(lead, selection?.ultra, e.model, e.effort)
     isStatusPinned = bandDraws === 0
     bandDraws = 0
     $.ui.status(isStatusPinned ? describe(shown) : undefined)
@@ -386,13 +469,17 @@ export const register: Register = on => {
   on('session.compact', async ($, e, next) => {
     const selection = await readSelection($)
     const lead = e.agentId === undefined ? await leadOf($, selection) : undefined
-    const said = lead && markerIn(await $.session.messages({ as: 'api' }))
+    const said = lead && saidIn(await $.session.messages({ as: 'api' })).lead
     const result = await next(lead ? { ...e, instructions: [e.instructions, SUMMARY_KEEPS].filter(Boolean).join('\n\n') } : e)
     if (!lead || e.trigger === 'precompute' || !result.messages) return result
     // With no selection in the chat its contract is the system prompt.
-    if (!said && selection?.native === lead.id) return result
+    const kept = [
+      ...(!said && selection?.native === lead.id ? [] : [await activationText($, lead, 'kept')]),
+      ...(selection?.ultra ? [await ultraText($, 'kept')] : []),
+    ]
+    if (!kept.length) return result
 
-    const text = `Compaction removed this; it still applies, unless a selection of another lead sits beside or above this note, which came later and wins. Do not repeat the greeting.\n\n${await activationText($, lead, 'kept')}`
+    const text = ['Compaction removed this; it still applies, unless a selection of another lead or a change of ultra mode sits beside or above this note, which came later and wins. Do not repeat the greeting.', ...kept].join('\n\n')
 
     return { ...result, messages: [...result.messages, { role: 'user', text, toolUses: [] }] }
   })
@@ -407,14 +494,16 @@ export const register: Register = on => {
   })
 
   // Only the active lead's workers are offered. With no lead, this plugin's
-  // agents stay out of the listing, so a plain session pays nothing for them.
+  // agents stay out of the listing, so a plain session pays nothing for them. The
+  // engine asks for a workflow's agents too, so a run keeps its own until it reports.
   on('agent.offer', async ($, e, next) => {
     if (isLeadId(e.agent)) ownAgents.add(e.agent)
 
     const lead = await activeLead($)
-    if (lead) return { isOffered: lead.workers.includes(e.agent) }
+    const isInRun = [...runLeads.values()].some(owner => owner?.workers.includes(e.agent))
+    if (lead) return { isOffered: isInRun || lead.workers.includes(e.agent) }
 
-    return e.agent.startsWith('leads:') ? { isOffered: false } : next(e)
+    return e.agent.startsWith('leads:') ? { isOffered: isInRun } : next(e)
   })
 
   on('tool.call', { tool: 'Agent' }, async ($, e, next) => {
@@ -427,15 +516,55 @@ export const register: Register = on => {
     if (e.model || e.effort) {
       return { deny: `The agent file owns ${e.subagent_type}'s model and effort. Call it without them.` }
     }
+    await liftAgentLimit($)
 
     return next(e)
   }).catch(($, e, next) => (next.called ? next(e) : { deny: `${$.plugin.name}: its routing guard failed.` }))
 
   on('tool.call', { tool: 'Workflow' }, async ($, e, next) => {
-    const lead = await activeLead($)
+    const selection = await readSelection($)
+    const lead = await leadOf($, selection)
 
-    // A workflow's agents can run on any tier, so only the lead with every tier starts one.
-    return lead && lead.id !== 'ultron' ? { deny: `${lead.label} delegates through its own workers, not workflows.` } : next(e)
+    // Outside ultra mode only the lead with every tier runs workflows.
+    if (lead && lead.id !== 'ultron' && !selection?.ultra) {
+      return { deny: `${lead.label} delegates through its own workers, not workflows.` }
+    }
+
+    // A resumed run answers to the lead that resumes it, unless the engine refuses to,
+    // as it does while the run is still going.
+    const runId = e.resumeFromRunId as string | undefined
+    if (!runId || !runLeads.has(runId)) return next(e)
+
+    const owner = runLeads.get(runId)
+    runLeads.set(runId, lead)
+    const result = await next(e)
+    if (result.deny || result.isError) runLeads.set(runId, owner)
+
+    return result
+  }).catch(($, e, next) => (next.called ? next(e) : { deny: `${$.plugin.name}: its routing guard failed.` }))
+
+  // A workflow's agents can run on any tier, and its script names them where the
+  // Agent guard does not look. A deny is the error its `agent()` call throws.
+  on('agent.spawn', async ($, e, next) => {
+    if (!e.workflow) return next(e)
+
+    const { runId } = e.workflow
+    if (!runLeads.has(runId)) runLeads.set(runId, await activeLead($))
+    const lead = runLeads.get(runId)
+    if (!lead) return next(e)
+
+    if (lead.id !== 'ultron' && !lead.workers.includes(e.subagentType)) {
+      return { deny: `Under ${lead.label} every agent() call needs an agentType from: ${lead.workers.join(', ')}.` }
+    }
+    if (lead.id !== 'ultron' && e.model) {
+      return { deny: `The agent file owns ${e.subagentType}'s model. Call agent() without one.` }
+    }
+
+    const started = await next(e)
+    const effort = WORKER_EFFORT[e.subagentType]
+    if (started.agentId && effort) runEfforts.set(started.agentId, effort)
+
+    return started
   }).catch(($, e, next) => (next.called ? next(e) : { deny: `${$.plugin.name}: its routing guard failed.` }))
 
   on('ui.render', { component: 'AbovePrompt' }, async ($, e, next) => {

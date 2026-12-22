@@ -1,6 +1,6 @@
 ---
 name: jarvis
-description: Make Jarvis (Sonnet 5.5) the lead of this chat for medium-complexity implementation, debugging, refactoring, and integration. Stays active until another lead is selected.
+description: Make Jarvis (Sonnet 5.6) the lead of this chat for medium-complexity implementation, debugging, refactoring, and integration. Stays active until another lead is selected.
 argument-hint: "[task]"
 disable-model-invocation: true
 ---

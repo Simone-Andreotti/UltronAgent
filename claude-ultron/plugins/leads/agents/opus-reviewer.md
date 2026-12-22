@@ -1,7 +1,7 @@
 ---
 name: opus-reviewer
-description: Opus 5.5 independent reviewer for one concern of finished work, assigned only by Ultron; tries to break the work and reports what it can prove, with no edit tools.
-model: claude-opus-5-5
+description: Opus 5.6 independent reviewer for one concern of finished work, assigned only by Ultron; tries to break the work and reports what it can prove, with no edit tools.
+model: claude-opus-5-6
 effort: xhigh
 disallowedTools: Agent, Skill, SendMessage, TaskStop, Edit, Write, NotebookEdit
 color: magenta

@@ -19,8 +19,8 @@ done
 if [ -z "$agent" ]; then
     echo "Choose a Claude lead:"
     echo "  1. Edith - simpler implementation and maintenance (Haiku 5.5)"
-    echo "  2. Jarvis - medium-complexity implementation and integration (Sonnet 5.5)"
-    echo "  3. Ultron - complex and architectural work (Opus 5.5)"
+    echo "  2. Jarvis - medium-complexity implementation and integration (Sonnet 5.6)"
+    echo "  3. Ultron - complex and architectural work (Opus 5.6)"
     printf "Lead: "
     read -r choice
     case "$choice" in
@@ -33,8 +33,8 @@ fi
 
 case "$agent" in
     edith) model=claude-haiku-5-5; effort=max; greeting="Edith at your service." ;;
-    jarvis) model=claude-sonnet-5-5; effort=xhigh; greeting="Jarvis at your service." ;;
-    ultron) model=claude-opus-5-5; effort=xhigh; greeting="Lowly human, let Ultron manage the rest." ;;
+    jarvis) model=claude-sonnet-5-6; effort=xhigh; greeting="Jarvis at your service." ;;
+    ultron) model=claude-opus-5-6; effort=xhigh; greeting="Lowly human, let Ultron manage the rest." ;;
     *) echo "Agent must be edith, jarvis, or ultron." >&2; exit 2 ;;
 esac
 

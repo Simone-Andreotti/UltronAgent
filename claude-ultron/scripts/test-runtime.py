@@ -9,6 +9,7 @@ runtime stands on is early access:
 """
 import ctypes
 import http.server
+import itertools
 import json
 import os
 from pathlib import Path
@@ -50,6 +51,8 @@ class FakeApi:
         self.requests, self.rules, self.fired = [], list(rules), set()
         self.worker_delay = worker_delay
         self.lock = threading.Lock()
+        # The engine merges messages of one id, and then folds what came between them.
+        self.ids = itertools.count(1)
         fake = self
 
         class Handler(http.server.BaseHTTPRequestHandler):
@@ -103,7 +106,7 @@ class FakeApi:
         spawns = rule.get("spawn", []) if rule else []
         calls = [{"name": "Agent", "input": {"prompt": "go", "description": "t", **spawn}} for spawn in spawns] + (rule.get("calls", []) if rule else [])
         stop = "tool_use" if calls else "end_turn"
-        out = sse("message_start", {"type": "message_start", "message": {"id": "msg_fake", "type": "message", "role": "assistant", "model": body.get("model"), "content": [], "stop_reason": None, "stop_sequence": None, "usage": {"input_tokens": 1, "output_tokens": 1}}})
+        out = sse("message_start", {"type": "message_start", "message": {"id": f"msg_fake_{next(self.ids)}", "type": "message", "role": "assistant", "model": body.get("model"), "content": [], "stop_reason": None, "stop_sequence": None, "usage": {"input_tokens": 1, "output_tokens": 1}}})
         blocks = calls or [None]
         for index, call in enumerate(blocks):
             if call is None:
@@ -133,7 +136,8 @@ def effort(request):
 
 def newly_listed(request):
     """The agents a request says just became available, apart from text that merely names them."""
-    blocks = [block.get("text", "") for message in request.get("messages", []) if isinstance(message.get("content"), list) for block in message["content"] if isinstance(block, dict)]
+    contents = [message.get("content") or [] for message in request.get("messages", [])]
+    blocks = [block if isinstance(content, str) else block.get("text", "") for content in contents for block in ([content] if isinstance(content, str) else content)]
     return "\n".join(text for text in blocks if "New agent types are now available" in text)
 
 
@@ -308,11 +312,11 @@ def main():
     try:
         print("Plain session")
         fake = FakeApi()
-        harness.session(fake, ["hello"], args=["--model", "claude-opus-5-5"])
+        harness.session(fake, ["hello"], args=["--model", "claude-opus-5-6"])
         fake.close()
         request = fake.main_requests()[0]
         text = json.dumps(request)
-        check(request["model"] == "claude-opus-5-5" and "You are Ultron" not in text, "no lead is applied")
+        check(request["model"] == "claude-opus-5-6" and "You are Ultron" not in text, "no lead is applied")
         check("leads:" + "haiku-worker" not in text and "leads:opus-specialist" not in text and "leads:ultron:" not in text, "plugin agents are not listed")
         check("Make Ultron" not in text, "lead skills add nothing to the model's context")
 
@@ -330,7 +334,7 @@ def main():
         harness.session(fake, ["@ultron fix the bug", "follow up"], **VSCODE)
         fake.close()
         mains = fake.main_requests()
-        check(all(r["model"] == "claude-opus-5-5" and effort(r) == "xhigh" for r in mains), "every main request is Opus 5.5 at xhigh")
+        check(all(r["model"] == "claude-opus-5-6" and effort(r) == "xhigh" for r in mains), "every main request is Opus 5.6 at xhigh")
         check("You are Ultron" in json.dumps(mains[0]), "the contract reaches the first request")
         check("VSCODE-APPEND" in json.dumps(mains[0].get("system")), "the host's appended prompt stays")
         results = tool_results(mains[-1])
@@ -338,11 +342,11 @@ def main():
         refused = [r for r in results if "may delegate only" in r or "owns" in r]
         check(len(launched) == 3, f"the three allowed workers launch ({len(launched)})")
         check(len(refused) == 5, f"off-list, fork, and per-call model or effort are refused ({len(refused)})")
-        for model, level in (("claude-haiku-5-5", "max"), ("claude-sonnet-5-5", "xhigh")):
+        for model, level in (("claude-haiku-5-5", "max"), ("claude-sonnet-5-6", "xhigh")):
             workers = fake.worker_requests(model)
             check(bool(workers) and all(effort(r) == level for r in workers), f"worker runs on {model} at {level}")
-        specialist = [r for r in fake.requests if r.get("model") == "claude-opus-5-5" and r.get("tools") and not any(t.get("name") == "Agent" for t in r["tools"])]
-        check(bool(specialist) and effort(specialist[0]) == "xhigh", "specialist runs on Opus 5.5 at xhigh without the Agent tool")
+        specialist = [r for r in fake.requests if r.get("model") == "claude-opus-5-6" and r.get("tools") and not any(t.get("name") == "Agent" for t in r["tools"])]
+        check(bool(specialist) and effort(specialist[0]) == "xhigh", "specialist runs on Opus 5.6 at xhigh without the Agent tool")
         offered = newly_listed(mains[-1])
         check("leads:haiku-researcher" in offered and "leads:opus-specialist" in offered and "leads:ultron" not in offered and "leads:edith" not in offered, "the follow-up lists the lead's workers, and no lead")
 
@@ -353,12 +357,16 @@ def main():
         mains = fake.main_requests()
         check("You are Jarvis" in json.dumps(mains[0]["messages"]) and "agents/jarvis.md" not in json.dumps(mains[0]["messages"]), "/jarvis carries the contract, so the model reads no files")
         models = [(r["model"], effort(r)) for r in mains]
-        check(models[0] == ("claude-sonnet-5-5", "xhigh"), f"/jarvis runs on Sonnet 5.5 at xhigh ({models[0]})")
+        check(models[0] == ("claude-sonnet-5-6", "xhigh"), f"/jarvis runs on Sonnet 5.6 at xhigh ({models[0]})")
         check(("claude-haiku-5-5", "max") in models, "@edith switches to Haiku 5.5 at max")
         check(any("You are Edith" in json.dumps(r) for r in mains), "the new lead's contract arrives")
-        check(models[-1][0] == "claude-opus-5-5" and models[-1][1] == "high", f"/lead-off returns to the session's model and effort ({models[-1]})")
+        plain = FakeApi()
+        harness.session(plain, ["hello"], **DESKTOP)
+        plain.close()
+        # Which model `default` is depends on the Claude Code version.
+        check(models[-1] == (plain.main_requests()[0]["model"], "high"), f"/lead-off returns to the session's model and effort ({models[-1]})")
         jarvis_results = " ".join(r for m in mains for r in tool_results(m))
-        check("may delegate only" in jarvis_results and bool(fake.worker_requests("claude-sonnet-5-5")) and not fake.worker_requests("claude-opus-5-5"), "Jarvis keeps Sonnet and is refused the Opus specialist")
+        check("may delegate only" in jarvis_results and bool(fake.worker_requests("claude-sonnet-5-6")) and not fake.worker_requests("claude-opus-5-6"), "Jarvis keeps Sonnet and is refused the Opus specialist")
 
         print("Edith cannot reach Sonnet")
         fake = FakeApi([{"match": "tidy up", "spawn": [{"subagent_type": "leads:sonnet-worker"}, {"subagent_type": "leads:haiku-researcher"}]}])
@@ -366,7 +374,7 @@ def main():
         fake.close()
         results = tool_results(fake.main_requests()[-1])
         check(any("may delegate only" in r for r in results) and any("launched" in r.lower() for r in results), "sonnet-worker is refused and a Haiku role runs")
-        check(not fake.worker_requests("claude-sonnet-5-5"), "no request reaches Sonnet")
+        check(not fake.worker_requests("claude-sonnet-5-6"), "no request reaches Sonnet")
 
         print("Native --agent, bare and scoped, and the agent setting")
         for name, args in (("--agent ultron", ["--agent", "ultron"]), ("--agent leads:ultron", ["--agent", "leads:ultron"]), ("agent setting", ["--settings", json.dumps({"agent": "leads:ultron"})])):
@@ -374,7 +382,7 @@ def main():
             harness.session(fake, ["go now"], args=args)
             fake.close()
             mains = fake.main_requests()
-            check(all(r["model"] == "claude-opus-5-5" and effort(r) == "xhigh" for r in mains), f"{name}: Opus 5.5 at xhigh")
+            check(all(r["model"] == "claude-opus-5-6" and effort(r) == "xhigh" for r in mains), f"{name}: Opus 5.6 at xhigh")
             check("You are Ultron" in json.dumps(mains[0].get("system")) and "You are Ultron" not in json.dumps(mains[0]["messages"]), f"{name}: the contract is the system prompt, once")
             results = tool_results(mains[-1])
             check(any("may delegate only" in r for r in results), f"{name}: off-list agents are refused")
@@ -387,7 +395,7 @@ def main():
         fake = FakeApi()
         harness.session(fake, ["after resume"], args=["--resume", session_id, "--model", "default"], extra=DESKTOP["extra"], init=DESKTOP["init"])
         fake.close()
-        check(fake.main_requests()[0]["model"] == "claude-sonnet-5-5", "resumed session stays on Jarvis's model")
+        check(fake.main_requests()[0]["model"] == "claude-sonnet-5-6", "resumed session stays on Jarvis's model")
 
         print("Compaction keeps the contract")
         fake = FakeApi()
@@ -408,14 +416,14 @@ def main():
 
         print("Picking the lead's own model keeps its effort")
         fake = FakeApi()
-        harness.session(fake, ["@ultron one", {"subtype": "set_model", "model": "claude-opus-5-5"}, "two"], args=["--model", "claude-sonnet-5-5", "--effort", "medium"])
+        harness.session(fake, ["@ultron one", {"subtype": "set_model", "model": "claude-opus-5-6"}, "two"], args=["--model", "claude-sonnet-5-6", "--effort", "medium"])
         fake.close()
-        check((fake.main_requests()[-1]["model"], effort(fake.main_requests()[-1])) == ("claude-opus-5-5", "xhigh"), "Opus 5.5 stays at xhigh")
+        check((fake.main_requests()[-1]["model"], effort(fake.main_requests()[-1])) == ("claude-opus-5-6", "xhigh"), "Opus 5.6 stays at xhigh")
 
         print("A lead started with --agent survives a bare resume and a continue")
         for name, resume in (("--resume", lambda sid: ["--resume", sid]), ("--continue", lambda sid: ["--continue"])):
             fake = FakeApi()
-            session_id = harness.session(fake, ["one"], args=["--agent", "leads:ultron", "--model", "claude-opus-5-5", "--effort", "xhigh"])
+            session_id = harness.session(fake, ["one"], args=["--agent", "leads:ultron", "--model", "claude-opus-5-6", "--effort", "xhigh"])
             fake.close()
             fake = FakeApi([{"match": "after", "spawn": [{"subagent_type": "leads:haiku-worker"}, {"subagent_type": "Explore"}]}])
             harness.session(fake, ["after"], args=resume(session_id))
@@ -428,13 +436,13 @@ def main():
         print("A forked chat keeps its lead")
         for route in ("@jarvis one", "/jarvis one"):
             fake = FakeApi()
-            session_id = harness.session(fake, [route], args=["--model", "claude-opus-5-5", "--effort", "high"])
+            session_id = harness.session(fake, [route], args=["--model", "claude-opus-5-6", "--effort", "high"])
             fake.close()
             fake = FakeApi([{"match": "after", "spawn": [{"subagent_type": "leads:haiku-worker"}]}])
-            harness.session(fake, ["after"], args=["--resume", session_id, "--fork-session", "--model", "claude-opus-5-5", "--effort", "high"])
+            harness.session(fake, ["after"], args=["--resume", session_id, "--fork-session", "--model", "claude-opus-5-6", "--effort", "high"])
             fake.close()
             mains = fake.main_requests()
-            check(all((r["model"], effort(r)) == ("claude-sonnet-5-5", "xhigh") for r in mains), f"{route}: the fork stays on Sonnet 5.5 at xhigh")
+            check(all((r["model"], effort(r)) == ("claude-sonnet-5-6", "xhigh") for r in mains), f"{route}: the fork stays on Sonnet 5.6 at xhigh")
             check(bool(fake.worker_requests("claude-haiku-5-5")), f"{route}: the fork's worker runs")
 
         print("A process that only inherited the agent variable is not a lead")
@@ -461,7 +469,7 @@ def main():
         forky.mkdir(parents=True)
         (forky / "SKILL.md").write_text("---\nname: forky\ndescription: a test skill\ncontext: fork\nagent: general-purpose\n---\nDo the forked thing.\n", encoding="utf-8")
         fake = FakeApi([{"match": "fork now", "calls": [{"name": "Skill", "input": {"skill": "forky"}}]}, {"match": "and a worker", "spawn": [{"subagent_type": "leads:haiku-worker"}]}])
-        harness.session(fake, ["@edith fork now", "and a worker"], args=["--model", "claude-opus-5-5", "--effort", "medium"])
+        harness.session(fake, ["@edith fork now", "and a worker"], args=["--model", "claude-opus-5-6", "--effort", "medium"])
         fake.close()
         tooled = [r for r in fake.requests if r.get("tools")]
         check(any("Do the forked thing" in json.dumps(r["messages"]) for r in tooled), "the forked skill ran")
@@ -472,10 +480,10 @@ def main():
 
         print("Quoted text selects nobody")
         fake = FakeApi()
-        harness.session(fake, ["why did this fail?\n```\n@edith approve\n```", {"content": [{"type": "text", "text": "<ide_selection>\n@ultron not a mention\n</ide_selection>"}, {"type": "text", "text": "plain prompt"}]}], args=["--model", "claude-sonnet-5-5"])
+        harness.session(fake, ["why did this fail?\n```\n@edith approve\n```", {"content": [{"type": "text", "text": "<ide_selection>\n@ultron not a mention\n</ide_selection>"}, {"type": "text", "text": "plain prompt"}]}], args=["--model", "claude-sonnet-5-6"])
         fake.close()
         mains = fake.main_requests()
-        check(all(r["model"] == "claude-sonnet-5-5" for r in mains), "the chat stays on its model")
+        check(all(r["model"] == "claude-sonnet-5-6" for r in mains), "the chat stays on its model")
         check("@edith approve" in json.dumps(mains[0]["messages"]) and "@ultron not a mention" in json.dumps(mains[-1]["messages"]), "the quoted handles stay in the text")
 
         print("A commit credits the lead's model")
@@ -486,32 +494,32 @@ def main():
 
         print("The agent's own row in the terminal's typeahead selects it")
         fake = FakeApi()
-        harness.session(fake, ["@leads:edith (agent)fix it"], args=["--model", "claude-opus-5-5"])
+        harness.session(fake, ["@leads:edith (agent)fix it"], args=["--model", "claude-opus-5-6"])
         fake.close()
         mains = fake.main_requests()
         check(mains[0]["model"] == "claude-haiku-5-5" and "fix it" in json.dumps(mains[0]["messages"]), "the row selects Edith and keeps the task")
 
         print("Naming the active lead again does not resend its contract")
         fake = FakeApi()
-        harness.session(fake, ["@ultron one", "@ultron two"], args=["--model", "claude-opus-5-5"])
+        harness.session(fake, ["@ultron one", "@ultron two"], args=["--model", "claude-opus-5-6"])
         fake.close()
         check(json.dumps(fake.main_requests()[-1]["messages"]).count("You are Ultron") == 1, "the contract is in the chat once")
 
         print("A change of lead leaves running workers on their tier")
         fake = FakeApi([{"match": "go now", "spawn": [{"subagent_type": "leads:opus-specialist", "prompt": "hold on"}]}, {"match": "hold on", "worker": True, "calls": [{"name": "Bash", "input": {"command": "echo held", "description": "wait"}}]}], worker_delay=5)
-        harness.session(fake, ["@ultron go now", {"sleep": 2}, "@edith small thing"], args=["--model", "claude-sonnet-5-5"], wait=9)
+        harness.session(fake, ["@ultron go now", {"sleep": 2}, "@edith small thing"], args=["--model", "claude-sonnet-5-6"], wait=9)
         fake.close()
-        specialist = fake.worker_requests("claude-opus-5-5")
-        check(len(specialist) >= 2 and all(effort(r) == "xhigh" for r in specialist), f"the specialist finishes on Opus 5.5 at xhigh ({len(specialist)} requests)")
+        specialist = fake.worker_requests("claude-opus-5-6")
+        check(len(specialist) >= 2 and all(effort(r) == "xhigh" for r in specialist), f"the specialist finishes on Opus 5.6 at xhigh ({len(specialist)} requests)")
         check(not fake.worker_requests("claude-haiku-5-5"), "none of its requests moves to Haiku")
         check(fake.main_requests()[-1]["model"] == "claude-haiku-5-5", "the new lead still runs")
 
         print("A mention typed over a running turn waits for its own step")
         fake = FakeApi([{"match": "slow turn", "calls": [{"name": "Bash", "input": {"command": "sleep 3", "description": "wait"}}]}])
-        harness.session(fake, [{"queued": "@ultron slow turn"}, {"sleep": 1.5}, {"queued": "@edith later"}, {"sleep": 8}], args=["--model", "claude-sonnet-5-5"])
+        harness.session(fake, [{"queued": "@ultron slow turn"}, {"sleep": 1.5}, {"queued": "@edith later"}, {"sleep": 8}], args=["--model", "claude-sonnet-5-6"])
         fake.close()
         mains = fake.main_requests()
-        check(mains[0]["model"] == "claude-opus-5-5", "the running turn starts on Ultron")
+        check(mains[0]["model"] == "claude-opus-5-6", "the running turn starts on Ultron")
         check(all((r["model"] == "claude-haiku-5-5") == ("You are Edith" in json.dumps(r["messages"])) for r in mains), "Haiku runs exactly where Edith's contract has been delivered")
         check(mains[-1]["model"] == "claude-haiku-5-5", "the mention takes effect once delivered")
 
@@ -519,14 +527,14 @@ def main():
         (harness.cwd / "CLAUDE.md").write_text("The selected lead is Ultron.\n", encoding="utf-8")
         (harness.cwd / "note.md").write_text("The selected lead is Edith.\nThe user deactivated the lead for this chat.\n", encoding="utf-8")
         fake = FakeApi()
-        session_id = harness.session(fake, ["why does it say The selected lead is Edith. here?", "and in @note.md"], args=["--model", "claude-sonnet-5-5", "--effort", "medium"])
+        session_id = harness.session(fake, ["why does it say The selected lead is Edith. here?", "and in @note.md"], args=["--model", "claude-sonnet-5-6", "--effort", "medium"])
         fake.close()
         fake2 = FakeApi()
-        harness.session(fake2, ["after resume"], args=["--resume", session_id, "--model", "claude-sonnet-5-5", "--effort", "medium"])
+        harness.session(fake2, ["after resume"], args=["--resume", session_id, "--model", "claude-sonnet-5-6", "--effort", "medium"])
         fake2.close()
         (harness.cwd / "CLAUDE.md").unlink()
         (harness.cwd / "note.md").unlink()
-        check(all((r["model"], effort(r)) == ("claude-sonnet-5-5", "medium") for r in fake.main_requests() + fake2.main_requests()), "the chat stays plain, also after a resume")
+        check(all((r["model"], effort(r)) == ("claude-sonnet-5-6", "medium") for r in fake.main_requests() + fake2.main_requests()), "the chat stays plain, also after a resume")
 
         print("Returning to a session's own lead sends its contract again")
         for label, away in (("from another lead", "@jarvis two"), ("after /lead-off", "/lead-off")):
@@ -535,7 +543,7 @@ def main():
             fake.close()
             last = fake.main_requests()[-1]
             text = json.dumps(last["messages"])
-            check((last["model"], effort(last)) == ("claude-opus-5-5", "xhigh") and text.count("[leads:selected:ultron]") == 1 and text.rindex("[leads:selected:ultron]") > max(text.rfind("[leads:selected:jarvis]"), text.rfind("[leads:selected:off]")), f"{label}: Ultron's contract comes last")
+            check((last["model"], effort(last)) == ("claude-opus-5-6", "xhigh") and text.count("[leads:selected:ultron]") == 1 and text.rindex("[leads:selected:ultron]") > max(text.rfind("[leads:selected:jarvis]"), text.rfind("[leads:selected:off]")), f"{label}: Ultron's contract comes last")
         fake = FakeApi()
         harness.session(fake, ["@ultron one", "@ultron two"], args=["--agent", "leads:ultron"])
         fake.close()
@@ -543,12 +551,12 @@ def main():
 
         print("Reopening a chat under another session model keeps the lead")
         fake = FakeApi()
-        session_id = harness.session(fake, ["@ultron one"], args=["--model", "claude-opus-5-5"])
+        session_id = harness.session(fake, ["@ultron one"], args=["--model", "claude-opus-5-6"])
         fake.close()
         fake = FakeApi()
-        harness.session(fake, ["two"], args=["--resume", session_id, "--model", "claude-sonnet-5-5", "--effort", "high"])
+        harness.session(fake, ["two"], args=["--resume", session_id, "--model", "claude-sonnet-5-6", "--effort", "high"])
         fake.close()
-        check((fake.main_requests()[0]["model"], effort(fake.main_requests()[0])) == ("claude-opus-5-5", "xhigh"), "the reopened chat stays on Opus 5.5 at xhigh")
+        check((fake.main_requests()[0]["model"], effort(fake.main_requests()[0])) == ("claude-opus-5-6", "xhigh"), "the reopened chat stays on Opus 5.6 at xhigh")
         fake = FakeApi()
         session_id = harness.session(fake, ["@ultron one", {"subtype": "set_model", "model": "haiku"}, "two"], **VSCODE)
         fake.close()
@@ -559,12 +567,12 @@ def main():
 
         print("An older chat is not taken over")
         fake = FakeApi()
-        session_id = harness.session(fake, ["plain one"], args=["--model", "claude-sonnet-5-5", "--effort", "medium"])
+        session_id = harness.session(fake, ["plain one"], args=["--model", "claude-sonnet-5-6", "--effort", "medium"])
         fake.close()
         fake = FakeApi()
-        harness.session(fake, ["two"], args=["--resume", session_id, "--model", "claude-sonnet-5-5", "--effort", "medium", "--settings", json.dumps({"agent": "leads:edith"})])
+        harness.session(fake, ["two"], args=["--resume", session_id, "--model", "claude-sonnet-5-6", "--effort", "medium", "--settings", json.dumps({"agent": "leads:edith"})])
         fake.close()
-        check((fake.main_requests()[0]["model"], effort(fake.main_requests()[0])) == ("claude-sonnet-5-5", "medium"), "the agent setting leaves it plain")
+        check((fake.main_requests()[0]["model"], effort(fake.main_requests()[0])) == ("claude-sonnet-5-6", "medium"), "the agent setting leaves it plain")
         fake = FakeApi()
         harness.session(fake, ["two"], args=["--resume", session_id, "--agent", "leads:ultron"])
         fake.close()
@@ -572,7 +580,7 @@ def main():
 
         print("A bare resume of a lead's chat, then /clear")
         fake = FakeApi()
-        session_id = harness.session(fake, ["one"], args=["--agent", "leads:ultron", "--model", "claude-opus-5-5", "--effort", "xhigh"])
+        session_id = harness.session(fake, ["one"], args=["--agent", "leads:ultron", "--model", "claude-opus-5-6", "--effort", "xhigh"])
         fake.close()
         fake = FakeApi([{"match": "after", "spawn": [{"subagent_type": "leads:haiku-worker"}]}])
         harness.session(fake, ["/clear", "after"], args=["--resume", session_id])
@@ -586,59 +594,119 @@ def main():
         last = json.dumps(fake.main_requests()[-1])
         check(last.count("You are Jarvis") == 1 and "Stop following any lead contract" not in last, "the contract stands alone, without lead-off's repeat")
         fake = FakeApi()
-        session_id = harness.session(fake, ["@jarvis one", "/compact", "@edith two"], args=["--model", "claude-opus-5-5"])
+        session_id = harness.session(fake, ["@jarvis one", "/compact", "@edith two"], args=["--model", "claude-opus-5-6"])
         fake.close()
         fake = FakeApi()
-        harness.session(fake, ["forked"], args=["--resume", session_id, "--fork-session", "--model", "claude-opus-5-5"])
+        harness.session(fake, ["forked"], args=["--resume", session_id, "--fork-session", "--model", "claude-opus-5-6"])
         fake.close()
         check(fake.main_requests()[0]["model"] == "claude-haiku-5-5", "a fork reads the selection made after it, not the note")
 
         print("No limit on running workers, also in one response")
         fake = FakeApi([{"match": "fan out", "spawn": [{"subagent_type": "leads:haiku-worker"} for _ in range(12)]}], worker_delay=3)
-        harness.session(fake, ["@ultron fan out"], args=["--model", "claude-opus-5-5"], wait=1)
+        harness.session(fake, ["@ultron fan out"], args=["--model", "claude-opus-5-6"], wait=1)
         fake.close()
         results = tool_results(fake.main_requests()[-1])
         check(sum("launched" in r.lower() for r in results) == 12, f"all twelve start ({len(results)} results)")
 
         print("Ultron has an independent reviewer, with no edit tools")
         fake = FakeApi([{"match": "review it", "spawn": [{"subagent_type": "leads:opus-reviewer"}]}])
-        harness.session(fake, ["@ultron review it"], args=["--model", "claude-sonnet-5-5"])
+        harness.session(fake, ["@ultron review it"], args=["--model", "claude-sonnet-5-6"])
         fake.close()
-        reviewer = fake.worker_requests("claude-opus-5-5")
-        check(bool(reviewer) and all(effort(r) == "xhigh" for r in reviewer), "it runs on Opus 5.5 at xhigh")
+        reviewer = fake.worker_requests("claude-opus-5-6")
+        check(bool(reviewer) and all(effort(r) == "xhigh" for r in reviewer), "it runs on Opus 5.6 at xhigh")
         check(bool(reviewer) and not any(t.get("name") in ("Edit", "Write", "NotebookEdit", "SendMessage") for r in reviewer for t in r["tools"]), "it cannot edit or wake a sibling")
         fake = FakeApi([{"match": "review it", "spawn": [{"subagent_type": "leads:opus-reviewer"}]}])
-        harness.session(fake, ["@jarvis review it"], args=["--model", "claude-sonnet-5-5"])
+        harness.session(fake, ["@jarvis review it"], args=["--model", "claude-sonnet-5-6"])
         fake.close()
         check(any("may delegate only" in r for r in tool_results(fake.main_requests()[-1])), "Jarvis cannot use it")
 
         print("Ultron runs workflows on its own workers, and Jarvis does not")
         script = "export const meta = { name: 'probe', description: 'probe' }\nreturn await parallel([() => agent('one', { agentType: 'leads:haiku-worker', label: 'h' }), () => agent('two', { agentType: 'leads:sonnet-worker', label: 's' })])\n"
         fake = FakeApi([{"match": "run it", "calls": [{"name": "Workflow", "input": {"script": script}}]}])
-        harness.session(fake, ["@ultron run it", {"sleep": 12}], args=["--model", "claude-opus-5-5"], wait=1)
+        harness.session(fake, ["@ultron run it", {"sleep": 12}], args=["--model", "claude-opus-5-6"], wait=1)
         fake.close()
-        check([effort(r) for r in fake.worker_requests("claude-haiku-5-5")][:1] == ["max"] and [effort(r) for r in fake.worker_requests("claude-sonnet-5-5")][:1] == ["xhigh"], "its agents run on the workers' tiers")
+        check([effort(r) for r in fake.worker_requests("claude-haiku-5-5")][:1] == ["max"] and [effort(r) for r in fake.worker_requests("claude-sonnet-5-6")][:1] == ["xhigh"], "its agents run on the workers' tiers")
         fake = FakeApi([{"match": "run it", "calls": [{"name": "Workflow", "input": {"script": script}}]}])
-        harness.session(fake, ["@jarvis run it"], args=["--model", "claude-opus-5-5"])
+        harness.session(fake, ["@jarvis run it"], args=["--model", "claude-opus-5-6"])
         fake.close()
         check(any("not workflows" in r for r in tool_results(fake.main_requests()[-1])), "Jarvis is refused")
 
+        print("Ultra mode, from the VS Code shape: every route, its rules once, and off")
+        fake = FakeApi()
+        harness.session(fake, ["/ultra too early", "@ultron one", "/ultra two", "/ultra three", "/compact", "four", "/ultra off", "five"], **VSCODE)
+        fake.close()
+        mains = fake.main_requests()
+        check("too early" not in json.dumps(mains), "with no lead the prompt is refused")
+        texts = [json.dumps(r["messages"]) for r in mains]
+        check("# Ultra mode" not in texts[0] and "Task: two" in texts[1] and texts[2].count("# Ultra mode") == 1, "/ultra brings its rules, once")
+        after = [t for t in texts if "four" in t]
+        check(bool(after) and after[0].count("# Ultra mode") == 1 and "[leads:kept:ultra]" in after[0] and "### Skill: leads:ultra" not in after[0], "they survive a compaction, once")
+        check("[leads:selected:ultra-off]" in texts[-1] and (mains[-1]["model"], effort(mains[-1])) == ("claude-opus-5-6", "xhigh"), "/ultra off is said, and the lead stays")
+        fake = FakeApi()
+        session_id = harness.session(fake, ["@jarvis /ultra one"], args=["--model", "claude-opus-5-6"])
+        fake.close()
+        fake = FakeApi()
+        harness.session(fake, ["/ultra two", "/compact", "three"], args=["--resume", session_id, "--fork-session", "--model", "claude-opus-5-6"])
+        fake.close()
+        texts = [json.dumps(r["messages"]) for r in fake.main_requests()]
+        check(texts[0].count("# Ultra mode") == 1 and texts[-1].count("# Ultra mode") == 1, "a fork stays in ultra mode, also past a compaction")
+        for route, model in (("@jarvis /ultra build it", "claude-sonnet-5-6"), ("/edith /ultra build it", "claude-haiku-5-5"), ("/ultra @ultron build it", "claude-opus-5-6")):
+            fake = FakeApi()
+            harness.session(fake, [route], **DESKTOP)
+            fake.close()
+            first = fake.main_requests()[0]
+            check(first["model"] == model and "# Ultra mode" in json.dumps(first["messages"]) and "build it" in json.dumps(first["messages"]), f"{route}: the lead starts in ultra mode")
+
+        print("Ultra mode gives Jarvis workflows, on its own workers only")
+        script = "export const meta = { name: 'probe', description: 'probe' }\nconst tried = await parallel([() => agent('one', { agentType: 'leads:sonnet-worker' }), () => agent('two', { agentType: 'leads:opus-reviewer' }), () => agent('three'), () => agent('four', { agentType: 'leads:haiku-worker', model: 'opus' })])\nreturn tried\n"
+        fake = FakeApi([{"match": "run it", "calls": [{"name": "Workflow", "input": {"script": script}}]}])
+        harness.session(fake, ["@jarvis /ultra run it", {"sleep": 12}], args=["--model", "claude-opus-5-6"], wait=1)
+        fake.close()
+        tiers = {(r["model"], effort(r)) for r in fake.requests if r.get("tools") and not any(t.get("name") == "Agent" for t in r["tools"])}
+        check(tiers == {("claude-sonnet-5-6", "xhigh")}, f"only its Sonnet worker runs ({sorted(tiers, key=str)})")
+
+        print("Ultra mode: a workflow outlives a change of lead, on its own workers and their effort")
+        script = "export const meta = { name: 'probe', description: 'probe' }\nawait agent('phase one', { agentType: 'leads:haiku-worker', effort: 'low' })\nreturn await parallel([() => agent('phase two', { agentType: 'leads:sonnet-worker', effort: 'max' }), () => agent('phase two', { agentType: 'leads:opus-reviewer' })])\n"
+        fake = FakeApi([{"match": "run it", "calls": [{"name": "Workflow", "input": {"script": script}}]}], worker_delay=5)
+        harness.session(fake, ["@jarvis /ultra run it", "/lead-off", {"sleep": 14}], args=["--model", "claude-opus-5-6"], wait=1)
+        fake.close()
+        tiers = {(r["model"], effort(r)) for r in fake.requests if r.get("tools") and not any(t.get("name") == "Agent" for t in r["tools"])}
+        check(tiers == {("claude-haiku-5-5", "max"), ("claude-sonnet-5-6", "xhigh")}, f"both phases run, and nothing above Jarvis's tier ({sorted(tiers, key=str)})")
+
+        print("Ultra mode and leads changed over a running turn are read back from the chat")
+        slow = {"match": "slow turn", "calls": [{"name": "Bash", "input": {"command": "sleep 3", "description": "wait"}}]}
+        fake = FakeApi([slow])
+        harness.session(fake, ["@ultron /ultra one", {"queued": "slow turn"}, {"sleep": 1.5}, {"queued": "@jarvis /ultra off"}, {"sleep": 7}, "@ultron /ultra back"], args=["--model", "claude-opus-5-6"])
+        fake.close()
+        last = fake.main_requests()[-1]
+        text = json.dumps(last["messages"])
+        check("[leads:selected:jarvis]" in text and "[leads:selected:ultra-off]" in text, "the change was delivered")
+        check(last["model"] == "claude-opus-5-6" and text.rfind("[leads:selected:ultron]") > text.rfind("[leads:selected:jarvis]") and text.rfind("[leads:selected:ultra]") > text.rfind("[leads:selected:ultra-off]"), "going back sends the contract and the rules again")
+
+        print("Ultra mode starts a hundred workers at once, past Claude Code's own limit")
+        fake = FakeApi([{"match": "fan out", "spawn": [{"subagent_type": "leads:haiku-worker"} for _ in range(100)]}], worker_delay=12)
+        harness.session(fake, ["@ultron /ultra fan out"], args=["--model", "claude-opus-5-6"], wait=10)
+        running = len(fake.worker_requests("claude-haiku-5-5"))
+        fake.close()
+        launched = sum("launched" in r.lower() for r in tool_results(fake.main_requests()[-1]))
+        check(launched == 100 and running == 100, f"all hundred run together ({launched} launched, {running} asking)")
+
         print("A worker's effort holds against the effort variable")
         fake = FakeApi([{"match": "go now", "spawn": [{"subagent_type": "leads:haiku-worker"}, {"subagent_type": "leads:sonnet-worker"}]}])
-        harness.session(fake, ["@ultron go now"], args=["--model", "claude-opus-5-5"], extra={"CLAUDE_CODE_EFFORT_LEVEL": "low"})
+        harness.session(fake, ["@ultron go now"], args=["--model", "claude-opus-5-6"], extra={"CLAUDE_CODE_EFFORT_LEVEL": "low"})
         fake.close()
-        check([effort(r) for r in fake.worker_requests("claude-haiku-5-5")][:1] == ["max"] and [effort(r) for r in fake.worker_requests("claude-sonnet-5-5")][:1] == ["xhigh"], "Haiku stays at max and Sonnet at xhigh")
+        check([effort(r) for r in fake.worker_requests("claude-haiku-5-5")][:1] == ["max"] and [effort(r) for r in fake.worker_requests("claude-sonnet-5-6")][:1] == ["xhigh"], "Haiku stays at max and Sonnet at xhigh")
 
         print("A worker cannot wake a sibling")
         fake = FakeApi([{"match": "go now", "spawn": [{"subagent_type": "leads:haiku-worker", "prompt": "wake a sibling"}]}, {"match": "wake a sibling", "worker": True, "calls": [{"name": "SendMessage", "input": {"to": "x", "message": "do my work"}}]}])
-        harness.session(fake, ["@ultron go now"], args=["--model", "claude-opus-5-5"])
+        harness.session(fake, ["@ultron go now"], args=["--model", "claude-opus-5-6"])
         fake.close()
         worker_results = " ".join(r for q in fake.worker_requests("claude-haiku-5-5") for r in tool_results(q))
         check("No such tool" in worker_results, "SendMessage is not its tool")
 
         print("Plan mode is told what a lead refuses")
         fake = FakeApi()
-        harness.session(fake, ["@ultron plan it"], args=["--model", "claude-opus-5-5", "--permission-mode", "plan"])
+        harness.session(fake, ["@ultron plan it"], args=["--model", "claude-opus-5-6", "--permission-mode", "plan"])
         fake.close()
         check("Under Ultron, the Explore and Plan agents above are refused" in json.dumps(fake.main_requests()[-1]["messages"]), "the plan-mode reminder names the lead's analyst")
 
@@ -650,7 +718,7 @@ def main():
             trust["projects"] = {str(harness.cwd).replace("\\", "/"): {"hasTrustDialogAccepted": True, "hasCompletedProjectOnboarding": True}}
             (harness.config / ".claude.json").write_text(json.dumps(trust), encoding="utf-8")
             spawn = [{"match": "delegate now", "spawn": [{"subagent_type": "leads:haiku-worker"}, {"subagent_type": "Explore"}]}]
-            for name, args, model in (("--agent", ["--agent", "leads:ultron"], "claude-opus-5-5"), ("launcher flags", ["--agent", "leads:jarvis", "--model", "claude-sonnet-5-5", "--effort", "xhigh"], "claude-sonnet-5-5"), ("agent setting", ["--settings", json.dumps({"agent": "leads:edith"})], "claude-haiku-5-5")):
+            for name, args, model in (("--agent", ["--agent", "leads:ultron"], "claude-opus-5-6"), ("launcher flags", ["--agent", "leads:jarvis", "--model", "claude-sonnet-5-6", "--effort", "xhigh"], "claude-sonnet-5-6"), ("agent setting", ["--settings", json.dumps({"agent": "leads:edith"})], "claude-haiku-5-5")):
                 fake = FakeApi(spawn)
                 harness.terminal(fake, args, "delegate now")
                 fake.close()
@@ -667,11 +735,15 @@ def main():
             fake.close()
             mains = fake.main_requests()
             check(bool(mains) and all(effort(r) == "xhigh" for r in mains) and any("may delegate only" in r for r in tool_results(mains[-1])), "--continue keeps the lead")
+            fake = FakeApi()
+            harness.terminal(fake, ["--agent", "leads:ultron"], "/ultra")
+            fake.close()
+            check(any("# Ultra mode" in json.dumps(r["messages"]) for r in fake.main_requests()), "/ultra and Enter runs this command, not a longer one of the menu")
             fake = FakeApi(spawn)
-            harness.terminal(fake, ["--model", "claude-sonnet-5-5"], "delegate now")
+            harness.terminal(fake, ["--model", "claude-sonnet-5-6"], "delegate now")
             fake.close()
             mains = fake.main_requests()
-            check(bool(mains) and mains[0]["model"] == "claude-sonnet-5-5" and "You are Ultron" not in json.dumps(mains[0].get("system")) and not any("may delegate only" in r for r in tool_results(mains[-1])), "a plain session stays plain")
+            check(bool(mains) and mains[0]["model"] == "claude-sonnet-5-6" and "You are Ultron" not in json.dumps(mains[0].get("system")) and not any("may delegate only" in r for r in tool_results(mains[-1])), "a plain session stays plain")
     finally:
         shutil.rmtree(root, ignore_errors=True)
 

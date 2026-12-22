@@ -8,7 +8,7 @@
     {
       "name": "leads",
       "source": "./plugins/leads",
-      "description": "Ultron, Jarvis, and Edith as selectable leads over Opus 5.5, Sonnet 5.5, and Haiku 5.5 workers.",
+      "description": "Ultron, Jarvis, and Edith as selectable leads over Opus 5.6, Sonnet 5.6, and Haiku 5.5 workers.",
       "author": {
         "name": "Simone Andreotti"
       },

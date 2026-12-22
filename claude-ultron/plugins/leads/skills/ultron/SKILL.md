@@ -1,6 +1,6 @@
 ---
 name: ultron
-description: Make Ultron (Opus 5.5) the lead of this chat for complex, architectural, high-risk, or cross-system work. Stays active until another lead is selected.
+description: Make Ultron (Opus 5.6) the lead of this chat for complex, architectural, high-risk, or cross-system work. Stays active until another lead is selected.
 argument-hint: "[task]"
 disable-model-invocation: true
 ---

@@ -25,12 +25,12 @@ function Read-Text {
 }
 
 $expectedAgents = @{
-    "ultron.md" = @("claude-opus-5-5", "xhigh")
-    "jarvis.md" = @("claude-sonnet-5-5", "xhigh")
+    "ultron.md" = @("claude-opus-5-6", "xhigh")
+    "jarvis.md" = @("claude-sonnet-5-6", "xhigh")
     "edith.md" = @("claude-haiku-5-5", "max")
-    "opus-specialist.md" = @("claude-opus-5-5", "xhigh")
-    "opus-reviewer.md" = @("claude-opus-5-5", "xhigh")
-    "sonnet-worker.md" = @("claude-sonnet-5-5", "xhigh")
+    "opus-specialist.md" = @("claude-opus-5-6", "xhigh")
+    "opus-reviewer.md" = @("claude-opus-5-6", "xhigh")
+    "sonnet-worker.md" = @("claude-sonnet-5-6", "xhigh")
     "haiku-worker.md" = @("claude-haiku-5-5", "max")
     "haiku-researcher.md" = @("claude-haiku-5-5", "max")
     "haiku-code-analyst.md" = @("claude-haiku-5-5", "max")
@@ -85,6 +85,7 @@ foreach ($leadFile in $leads.Keys) {
     Assert-True ($content -match 'You decide what needs your own review') "$leadFile must decide what it reviews."
     Assert-True ($content -match 'create a new branch' -and $content -match 'Commit on it after each accepted milestone') "$leadFile must branch for a long job and commit each milestone."
     Assert-True ($content -match 'no limit on how many children') "$leadFile must not cap its workers."
+    Assert-True ($content -match 'start one child for each part in the same response' -and $content -match 'count \(one per independent part\)') "$leadFile must size its fan-out to the work."
     Assert-True ($content.Contains($codePreflight)) "$leadFile is missing the code-analysis preflight."
     Assert-True ($content.Contains($researchPreflight)) "$leadFile is missing the research preflight."
     Assert-True ($content -match 'Before the first implementation edit for any non-trivial task') "$leadFile must create a persistent plan before implementation."
@@ -177,7 +178,7 @@ Assert-True ($specialist -match 'exceeds Sonnet worker capability') "The Opus sp
 Assert-True ($specialist -match 'Never orchestrate') "The Opus specialist must not orchestrate."
 Assert-True ($specialist -match 'primary purpose is review, testing, checking, validation, verification, QA') "The Opus specialist must not be a checking agent."
 
-foreach ($skill in @("ultron", "jarvis", "edith", "lead-off")) {
+foreach ($skill in @("ultron", "jarvis", "edith", "ultra", "lead-off")) {
     $content = Read-Text (Join-Path $skillRoot "$skill\SKILL.md")
     Assert-True ($content -match "(?m)^name: $skill$") "Skill $skill must be named after its folder."
     Assert-True ($content -match '(?m)^disable-model-invocation: true$') "Skill $skill must be selected only by the person."
@@ -192,6 +193,19 @@ foreach ($role in @("ultron", "jarvis", "edith")) {
     }
     Assert-True ($content -match '\$ARGUMENTS') "Skill $role must pass the task along."
 }
+$ultraSkill = Read-Text (Join-Path $skillRoot "ultra\SKILL.md")
+Assert-True ($ultraSkill.Contains('${CLAUDE_PLUGIN_ROOT}/references/ultra-mode.md') -and $ultraSkill -match '(?m)^Task: \$ARGUMENTS$') "Skill ultra must name its rules, its fallback without the runtime, and pass the task along."
+$ultraMode = Read-Text (Join-Path $pluginRoot "references\ultra-mode.md")
+Assert-True ($ultraMode -match 'goes beyond ultracode' -and $ultraMode -match 'token cost does not count') "Ultra mode must put the result above token cost."
+Assert-True ($ultraMode -match 'No limit and no size guideline applies') "Ultra mode must not cap agents."
+Assert-True ($ultraMode -match 'The rest of the contract holds') "Ultra mode must keep the lead's worker list, acceptance, and safety rules."
+foreach ($reviewer in [regex]::Matches($ultraMode, 'leads:([a-z-]+)')) {
+    Assert-True ($expectedAgents.ContainsKey("$($reviewer.Groups[1].Value).md")) "Ultra mode names a missing worker: $($reviewer.Value)."
+}
+foreach ($workerFile in @("sonnet-worker.md", "opus-specialist.md", "haiku-worker.md", "haiku-code-analyst.md")) {
+    Assert-True ((Read-Text (Join-Path $agentRoot $workerFile)) -match 'When (the|an) assignment (from Edith )?says `Ultra mode: on`') "$workerFile must take the work ultra mode routes to it."
+}
+Assert-True ($ultraMode -match 'Write `Ultra mode: on` in every packet') "Ultra mode must tell workers that it is on."
 Assert-True ((Read-Text (Join-Path $skillRoot "lead-off\SKILL.md")) -match '(?m)^\[leads:selected:off\]$') "lead-off must carry the marker a fork reads back."
 
 $manifest = Read-Text (Join-Path $pluginRoot ".claude-plugin\plugin.json") | ConvertFrom-Json
